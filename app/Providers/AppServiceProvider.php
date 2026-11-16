@@ -8,6 +8,7 @@ use App\Models\Tenancy;
 use App\Observers\DepositPaymentObserver;
 use App\Observers\PaymentObserver;
 use App\Observers\TenancyObserver;
+use App\Services\Kplc\KplcBillEnquiryProvider;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Validation\Rules\Password;
@@ -19,7 +20,10 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
-        //
+        // Swappable without touching the retrieval service or command —
+        // see config('services.kplc.bill_enquiry_provider')'s own docblock
+        // for why the default is the honest "always unavailable" provider.
+        $this->app->bind(KplcBillEnquiryProvider::class, fn () => $this->app->make(config('services.kplc.bill_enquiry_provider')));
     }
 
     /**

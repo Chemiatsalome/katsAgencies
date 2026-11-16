@@ -66,6 +66,19 @@ return [
         'callback_secret' => env('MPESA_CALLBACK_SECRET'),
     ],
 
+    // KPLC postpaid bill-enquiry/STK integration — see the Phase 6
+    // feasibility report (App\Services\Kplc). No confirmed, authorised
+    // integration exists for either capability today: 'bill_enquiry_provider'
+    // defaults to NullKplcBillEnquiryProvider (always reports unavailable,
+    // never fabricates a bill), and 'stk_push_enabled' defaults false so the
+    // tenant "Pay KPLC Bill" action always falls back to the manual payment
+    // instructions rather than attempting an STK push Safaricom has not
+    // actually granted Kats for KPLC's own Paybill 888888.
+    'kplc' => [
+        'bill_enquiry_provider' => env('KPLC_BILL_ENQUIRY_PROVIDER', \App\Services\Kplc\NullKplcBillEnquiryProvider::class),
+        'stk_push_enabled' => env('KPLC_STK_PUSH_ENABLED', false),
+    ],
+
     // Free tier: 5,000 requests/day, no credit card. Used only server-side
     // (see App\Http\Controllers\GeocodingController) — the key never
     // reaches the browser. Sign up at locationiq.com to get a key; the

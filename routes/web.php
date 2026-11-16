@@ -128,6 +128,11 @@ Route::middleware(['auth', 'role:landlord|manager'])->prefix('manage')->name('ma
         Route::get('vacancies', \App\Livewire\Vacancies\Index::class)->name('vacancies.index');
     });
 
+    // Utilities (Phase 2) — not gated by collection.confirmed: electricity/
+    // water tracking never depends on how rent itself gets collected (see
+    // that middleware's own docblock).
+    Route::get('utilities', \App\Livewire\Utilities\Index::class)->name('utilities.index');
+
     // Tenancy
     Route::get('tenants', \App\Livewire\Tenants\Index::class)->name('tenants.index');
     Route::get('tenants/import', \App\Livewire\Tenants\Import::class)->name('tenants.import');
@@ -246,6 +251,8 @@ Route::middleware(['auth', 'role:tenant'])->prefix('tenant')->name('tenant.')->g
 
     Route::get('notifications', \App\Livewire\Tenant\Notifications\Index::class)->name('notifications.index');
     Route::get('announcements', \App\Livewire\Tenant\Announcements\Index::class)->name('announcements.index');
+
+    Route::get('utilities', \App\Livewire\Tenant\Utilities\Index::class)->name('utilities');
 
     Route::get('profile', \App\Livewire\Tenant\Profile::class)->name('profile');
 

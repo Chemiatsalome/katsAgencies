@@ -38,6 +38,15 @@ return Application::configure(basePath: dirname(__DIR__))
         $schedule->command('notifications:contract-expiry')->dailyAt('07:15');
         $schedule->command('notifications:renewal-reminders')->dailyAt('07:30');
         $schedule->command('notifications:disbursements-overdue')->dailyAt('08:00');
+        $schedule->command('notifications:utility-balance-reminders')->dailyAt('07:45');
+        $schedule->command('notifications:water-reading-reminders')->dailyAt('07:50');
+        // The spec's chosen initial retrieval date — explicitly
+        // Africa/Nairobi regardless of the app's own UTC default, since
+        // KPLC's billing cycle is a Kenyan-calendar concept. With no
+        // authorised bill-enquiry provider configured (see
+        // config('services.kplc')), every run today simply records every
+        // account as unavailable — that is correct, not a no-op bug.
+        $schedule->command('utilities:retrieve-kplc-bills')->monthlyOn(5, '07:00')->timezone('Africa/Nairobi');
         $schedule->command('tenant-invitations:expire')->hourly();
         $schedule->command('maintenance:generate-recurring-tasks')->dailyAt('06:00');
     })

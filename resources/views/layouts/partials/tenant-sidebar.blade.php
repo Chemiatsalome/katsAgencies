@@ -131,6 +131,17 @@
             @endif
         </x-nav-group>
 
+        @if (\Illuminate\Support\Facades\Route::has('tenant.utilities'))
+            <x-nav-group label="Utilities" slug="tenant-utilities" :active="request()->routeIs('tenant.utilities')">
+                <a href="{{ route('tenant.utilities') }}" wire:navigate
+                   :class="isActive('{{ route('tenant.utilities', absolute: false) }}') ? 'bg-white/10 text-white border-r-2 border-gold' : 'text-white/70 hover:text-white hover:bg-white/5'"
+                   class="flex items-center gap-3 px-4 py-2 text-sm">
+                    <x-nav-icon name="card" class="h-5 w-5 shrink-0" />
+                    <span x-show="!collapsed" x-cloak>Utilities</span>
+                </a>
+            </x-nav-group>
+        @endif
+
         @if (\Illuminate\Support\Facades\Route::has('tenant.maintenance.create'))
             <x-nav-group label="Support" slug="tenant-support" :active="request()->routeIs('tenant.maintenance.*')">
                 @if ($hasActiveTenancy)
