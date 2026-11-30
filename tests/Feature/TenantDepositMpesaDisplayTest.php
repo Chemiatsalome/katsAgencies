@@ -31,7 +31,10 @@ class TenantDepositMpesaDisplayTest extends TestCase
         $tenant->update(['user_id' => $user->id]);
 
         $landlordId = $tenancy->house->block->property->landlord_id;
-        app(PaymentGatewayService::class)->confirmCollectionMethod($landlordId, 'platform');
+        $gateway = app(PaymentGatewayService::class);
+        $gateway->confirmCollectionMethod($landlordId, 'direct');
+        \App\Models\LandlordSetting::set($landlordId, 'payout_shortcode', '174379');
+        \App\Models\LandlordSetting::setEncrypted($landlordId, 'mpesa_passkey', 'test-passkey');
 
         return $user;
     }

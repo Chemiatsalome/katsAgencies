@@ -43,7 +43,7 @@ class TenantMpesaPaymentTest extends TestCase
         $user->syncRoles(['tenant']);
         $tenant->update(['user_id' => $user->id]);
 
-        $this->confirmPlatformCollectionFor($tenancy);
+        $this->confirmDirectCollectionFor($tenancy);
 
         return $user;
     }
@@ -53,14 +53,21 @@ class TenantMpesaPaymentTest extends TestCase
      * collection method (see PaymentGatewayService::collectionModeFor()) —
      * a freshly seeded test landlord hasn't, by design, same as a real new
      * landlord. Tests that are actually exercising M-Pesa mechanics (not
-     * onboarding itself) opt their landlord into 'platform' here, matching
-     * what was the unconditional default before onboarding existed.
+     * onboarding itself) opt their landlord into 'direct' here, with a
+     * shortcode/passkey matching the 'services.mpesa.shortcode'/'passkey'
+     * config each test sets — 'platform' (Kats collecting rent on a
+     * landlord's behalf) is a discontinued method that no longer yields a
+     * working M-Pesa destination at all; see PaymentGatewayService's class
+     * docblock and PaymentMethodOnboardingTest for that change itself.
      */
-    private function confirmPlatformCollectionFor(Tenancy $tenancy): void
+    private function confirmDirectCollectionFor(Tenancy $tenancy): void
     {
         $landlordId = $tenancy->house->block->property->landlord_id;
+        $gateway = app(PaymentGatewayService::class);
 
-        app(PaymentGatewayService::class)->confirmCollectionMethod($landlordId, 'platform');
+        $gateway->confirmCollectionMethod($landlordId, 'direct');
+        \App\Models\LandlordSetting::set($landlordId, 'payout_shortcode', '174379');
+        \App\Models\LandlordSetting::setEncrypted($landlordId, 'mpesa_passkey', 'test-passkey');
     }
 
     public function test_tenant_can_initiate_an_stk_push_and_it_records_a_pending_transaction(): void

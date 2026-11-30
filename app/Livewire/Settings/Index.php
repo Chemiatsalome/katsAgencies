@@ -6,6 +6,7 @@ use App\Livewire\Actions\Logout;
 use App\Models\LandlordSetting;
 use App\Services\AccountClosureService;
 use App\Services\PaymentGatewayService;
+use App\Services\SmsWalletService;
 use Illuminate\Support\Facades\Auth;
 use Livewire\Attributes\Url;
 use Livewire\Component;
@@ -21,6 +22,12 @@ class Index extends Component
 
     public array $closureBlockers = [];
 
+    public string $collection_method = 'manual';
+
+    public bool $collectionMethodConfirmed = false;
+
+    public string $directCollectionStatus = 'pending_validation';
+
     public string $payout_shortcode_type = 'paybill';
 
     public string $payout_shortcode = '';
@@ -35,6 +42,10 @@ class Index extends Component
 
     /** @var string[] */
     public array $reminder_channels = ['in_app'];
+
+    public bool $reminder_weekly_enabled = false;
+
+    public string $reminder_weekly_day = 'monday';
 
     public string $financial_start_date = '';
 
@@ -67,15 +78,23 @@ class Index extends Component
 
         $userId = Auth::id();
 
+        $gateway = app(PaymentGatewayService::class);
+        $this->collection_method = $gateway->collectionMethod($userId);
+        $this->collectionMethodConfirmed = $gateway->isCollectionMethodConfirmed($userId);
+        $this->directCollectionStatus = $gateway->directCollectionStatus($userId);
+
         $this->payout_shortcode_type = (string) LandlordSetting::get($userId, 'payout_shortcode_type', 'paybill');
         $this->payout_shortcode = (string) LandlordSetting::get($userId, 'payout_shortcode', '');
-        $this->directCollectionConfigured = app(PaymentGatewayService::class)->isDirectlyConfigured($userId);
+        $this->directCollectionConfigured = $gateway->isDirectlyConfigured($userId);
 
         $this->reminder_days_before = (string) LandlordSetting::get($userId, 'reminder_days_before', '7,3,1');
         $this->reminder_days_after = (string) LandlordSetting::get($userId, 'reminder_days_after', '1,3,7,14,30');
 
         $channels = (string) LandlordSetting::get($userId, 'reminder_channels', 'in_app');
         $this->reminder_channels = array_filter(explode(',', $channels)) ?: ['in_app'];
+
+        $this->reminder_weekly_enabled = LandlordSetting::get($userId, 'reminder_weekly_enabled', '') === '1';
+        $this->reminder_weekly_day = (string) LandlordSetting::get($userId, 'reminder_weekly_day', 'monday');
 
         $this->financial_start_date = (string) LandlordSetting::get(
             $userId, 'financial_start_date', now()->startOfMonth()->format('Y-m-d')
@@ -94,6 +113,51 @@ class Index extends Component
         $this->renewal_review_cycle_years = (string) LandlordSetting::get($userId, 'renewal_review_cycle_years', '2');
     }
 
+    /**
+     * The mandatory, explicit "how do you want to collect rent" choice —
+     * separate from the actual Direct Collection credentials below, which
+     * only matter once 'direct' is chosen. Manual needs nothing further;
+     * only 'direct' leads into the credentials form.
+     *
+     * 'platform' (Kats collecting rent on a landlord's behalf) is a
+     * discontinued method — see PaymentGatewayService's class docblock —
+     * and is deliberately excluded from the allowed values below so it can
+     * never be (re)selected, including through a manipulated request that
+     * bypasses the Settings UI, which no longer offers it as an option.
+     */
+    public function saveCollectionMethod(): void
+    {
+        $data = $this->validate([
+            'collection_method' => ['required', 'in:manual,direct'],
+        ]);
+
+        $userId = Auth::id();
+        $gateway = app(PaymentGatewayService::class);
+
+        // Direct can't be confirmed on a bare choice alone — with no
+        // shortcode/passkey on file there's nothing for a tenant payment to
+        // actually settle into, so this would otherwise silently leave the
+        // landlord "confirmed" onto a method that can't collect anything.
+        // Until credentials are saved below, only Manual is a valid choice here.
+        if ($data['collection_method'] === 'direct' && ! $gateway->isDirectlyConfigured($userId)) {
+            $this->collection_method = $data['collection_method'];
+            $this->addError(
+                'collection_method',
+                'Save your Shortcode and Passkey below first — Direct to My Own M-Pesa can only be confirmed once those are on file. Until then, choose Manual Tracking.'
+            );
+
+            return;
+        }
+
+        $gateway->confirmCollectionMethod($userId, $data['collection_method']);
+
+        $this->collection_method = $data['collection_method'];
+        $this->collectionMethodConfirmed = true;
+        $this->directCollectionStatus = $gateway->directCollectionStatus($userId);
+
+        session()->flash('status', 'Rent collection method saved.');
+    }
+
     public function savePayout(): void
     {
         $data = $this->validate([
@@ -103,16 +167,24 @@ class Index extends Component
         ]);
 
         $userId = Auth::id();
+        $gateway = app(PaymentGatewayService::class);
 
         LandlordSetting::set($userId, 'payout_shortcode_type', $data['payout_shortcode_type']);
         LandlordSetting::set($userId, 'payout_shortcode', $data['payout_shortcode']);
 
         if (filled($data['mpesa_passkey'])) {
             LandlordSetting::setEncrypted($userId, 'mpesa_passkey', $data['mpesa_passkey']);
+
+            // New or changed credentials are unproven until a real payment
+            // settles through them — never carry an old 'active'/'error'
+            // verdict over onto a passkey it was never actually tested
+            // against.
+            $gateway->markDirectCollectionPendingValidation($userId);
         }
 
         $this->reset('mpesa_passkey');
-        $this->directCollectionConfigured = app(PaymentGatewayService::class)->isDirectlyConfigured($userId);
+        $this->directCollectionConfigured = $gateway->isDirectlyConfigured($userId);
+        $this->directCollectionStatus = $gateway->directCollectionStatus($userId);
 
         session()->flash('status', 'Payout destination saved.');
     }
@@ -120,11 +192,25 @@ class Index extends Component
     public function disableDirectCollection(): void
     {
         $userId = Auth::id();
+        $gateway = app(PaymentGatewayService::class);
 
         LandlordSetting::forget($userId, 'mpesa_passkey');
+        LandlordSetting::forget($userId, 'direct_collection_status');
         $this->directCollectionConfigured = false;
 
-        session()->flash('status', 'Direct collection turned off — rent will go through Kats Agencies\' paybill and be disbursed to you instead.');
+        // Matches this action's own message below — if they were on
+        // 'direct', they no longer have a working destination for it, so
+        // the method they're actually operating under right now reverts to
+        // 'manual' rather than being left pointing at a method with no
+        // credentials behind it. ('platform' is a discontinued method —
+        // see PaymentGatewayService's class docblock — and is never used
+        // as a fallback here.)
+        if ($gateway->collectionMethod($userId) === 'direct') {
+            $gateway->confirmCollectionMethod($userId, 'manual');
+            $this->collection_method = 'manual';
+        }
+
+        session()->flash('status', 'Direct collection turned off — you\'ll need to record rent payments yourself until you set it up again.');
     }
 
     public function saveReminders(): void
@@ -133,7 +219,9 @@ class Index extends Component
             'reminder_days_before' => ['required', 'string'],
             'reminder_days_after' => ['required', 'string'],
             'reminder_channels' => ['required', 'array', 'min:1'],
-            'reminder_channels.*' => ['in:in_app,email'],
+            'reminder_channels.*' => ['in:in_app,email,sms'],
+            'reminder_weekly_enabled' => ['boolean'],
+            'reminder_weekly_day' => ['required', 'in:monday,tuesday,wednesday,thursday,friday,saturday,sunday'],
         ]);
 
         $userId = Auth::id();
@@ -141,6 +229,8 @@ class Index extends Component
         LandlordSetting::set($userId, 'reminder_days_before', $data['reminder_days_before']);
         LandlordSetting::set($userId, 'reminder_days_after', $data['reminder_days_after']);
         LandlordSetting::set($userId, 'reminder_channels', implode(',', $data['reminder_channels']));
+        LandlordSetting::set($userId, 'reminder_weekly_enabled', $data['reminder_weekly_enabled'] ? '1' : '0');
+        LandlordSetting::set($userId, 'reminder_weekly_day', $data['reminder_weekly_day']);
 
         session()->flash('status', 'Rent reminder settings saved.');
     }
@@ -223,6 +313,11 @@ class Index extends Component
 
     public function render()
     {
-        return view('livewire.settings.index');
+        $wallet = app(SmsWalletService::class);
+
+        return view('livewire.settings.index', [
+            'smsWalletBalance' => $wallet->balance(Auth::id()),
+            'smsWalletRate' => $wallet->rate(),
+        ]);
     }
 }

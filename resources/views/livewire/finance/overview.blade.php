@@ -14,6 +14,25 @@
                 </select>
             </div>
 
+            @if ($collectionMethod === 'platform')
+                <div class="flex items-start gap-3 rounded-2xl border-2 border-warning/40 bg-warning/10 p-4">
+                    <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-warning/20 text-warning">
+                        <x-nav-icon name="warning" class="h-5 w-5" />
+                    </div>
+                    <div class="min-w-0 flex-1">
+                        <h3 class="font-semibold text-charcoal">Choose a new way to collect rent</h3>
+                        <p class="mt-1 text-sm leading-6 text-brand-slate">
+                            Kats Agencies no longer collects or holds rental payments on behalf of landlords. Please choose
+                            Manual Tracking or Direct to My Own M-Pesa to keep collecting rent online. Any balance already
+                            collected for you before this change is still shown below and will still be paid out.
+                        </p>
+                        <a href="{{ route('manage.settings.index', ['tab' => 'payout']) }}" wire:navigate class="mt-2 inline-flex text-sm font-semibold text-navy hover:underline">
+                            Choose a collection method →
+                        </a>
+                    </div>
+                </div>
+            @endif
+
             <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
                 <x-stat-tile label="Income (6 months)" value="KSh {{ number_format($totalIncome, 2) }}" tone="good" />
                 <x-stat-tile label="Expenses (6 months)" value="KSh {{ number_format($totalExpenses, 2) }}" tone="critical" />
@@ -31,9 +50,12 @@
                     </p>
                 @else
                     <p class="text-xs text-brand-slate mt-1 mb-4">
-                        Rent tenants pay via M-Pesa lands in Kats Agencies' own paybill, not directly in your account, and we pay it
-                        out to you by the 10th of each month. Want it to go straight to your own account instead? Set up
-                        <a href="{{ route('manage.settings.index', ['tab' => 'payout']) }}" wire:navigate class="text-teal hover:underline">Direct Collection</a> in Settings.
+                        Kats no longer collects rent via M-Pesa on your behalf — set up
+                        <a href="{{ route('manage.settings.index', ['tab' => 'payout']) }}" wire:navigate class="text-teal hover:underline">Direct Collection</a> in Settings
+                        so M-Pesa payments go straight into your own account, or keep recording payments manually.
+                        @if ($heldPendingDisbursement > 0)
+                            Any balance already collected for you before this change is still shown below and will still be paid out.
+                        @endif
                     </p>
                 @endif
 

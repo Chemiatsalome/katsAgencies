@@ -12,9 +12,10 @@
             @endif
 
             <p class="text-sm text-brand-slate max-w-2xl">
-                Rent tenants pay via M-Pesa into Kats Agencies' own paybill is held here until paid out to you — the
-                transfer itself always happens outside this system (M-Pesa or bank). When Kats records a payout below,
-                confirm it once you've actually received it, or report a problem if it's missing, short, or wrong.
+                Kats no longer collects new rent on landlords' behalf, but any balance already collected via M-Pesa into
+                Kats Agencies' own paybill before that change is held here until paid out to you — the transfer itself
+                always happens outside this system (M-Pesa or bank). When Kats records a payout below, confirm it once
+                you've actually received it, or report a problem if it's missing, short, or wrong.
             </p>
 
             <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -63,17 +64,21 @@
                                 </td>
                                 <td class="px-5 py-2.5 text-right whitespace-nowrap">
                                     @if ($disbursement->needsLandlordConfirmation())
-                                        <button wire:click="confirm({{ $disbursement->id }})" wire:confirm="Confirm you received this KSh {{ number_format($disbursement->amount, 2) }} payout?" class="text-xs font-medium text-success hover:underline">Confirm Receipt</button>
+                                        <button wire:click="confirm({{ $disbursement->id }})" wire:loading.attr="disabled" wire:target="confirm({{ $disbursement->id }}), dispute({{ $disbursement->id }})" wire:confirm="Confirm you received this KSh {{ number_format($disbursement->amount, 2) }} payout?" class="text-xs font-medium text-success hover:underline disabled:opacity-50">Confirm Receipt</button>
                                         <button
                                             x-data
                                             @click="let reason = prompt('What is wrong with this payout? (missing, wrong amount, wrong details)'); if (! reason) return; $wire.dispute({{ $disbursement->id }}, reason)"
-                                            class="text-xs font-medium text-danger hover:underline ml-2"
+                                            wire:loading.attr="disabled"
+                                            wire:target="confirm({{ $disbursement->id }}), dispute({{ $disbursement->id }})"
+                                            class="text-xs font-medium text-danger hover:underline ml-2 disabled:opacity-50"
                                         >Report a Problem</button>
                                     @elseif ($disbursement->isConfirmed())
                                         <button
                                             x-data
                                             @click="let reason = prompt('What is wrong with this payout?'); if (! reason) return; $wire.dispute({{ $disbursement->id }}, reason)"
-                                            class="text-xs font-medium text-danger hover:underline"
+                                            wire:loading.attr="disabled"
+                                            wire:target="dispute({{ $disbursement->id }})"
+                                            class="text-xs font-medium text-danger hover:underline disabled:opacity-50"
                                         >Report a Problem</button>
                                     @endif
                                 </td>

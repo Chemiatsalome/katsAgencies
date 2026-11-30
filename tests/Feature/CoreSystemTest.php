@@ -8,6 +8,7 @@ use App\Models\Property;
 use App\Models\RentCharge;
 use App\Models\Tenancy;
 use App\Models\User;
+use App\Services\PaymentGatewayService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Hash;
@@ -24,6 +25,12 @@ class CoreSystemTest extends TestCase
 
         $admin = User::role('admin')->firstOrFail();
         $landlord = User::role('landlord')->firstOrFail();
+        // Rent-dependent pages below are gated behind the mandatory
+        // collection-method onboarding step (see
+        // EnsureCollectionMethodConfirmed) — this test is about role
+        // routing, not onboarding, so the seeded landlord is treated as
+        // already set up, same as any established landlord would be.
+        app(PaymentGatewayService::class)->confirmCollectionMethod($landlord->id, 'manual');
 
         $tenantModel = \App\Models\Tenant::where('name', 'Jane Wanjiru')->firstOrFail();
         $tenantUser = User::create([
@@ -34,11 +41,19 @@ class CoreSystemTest extends TestCase
         $tenantUser->syncRoles(['tenant']);
         $tenantModel->update(['user_id' => $tenantUser->id]);
 
+        // Pre-deployment hardening (SA-10) added AuthenticateSession
+        // globally — see ProfileTest's identical fix for why switching
+        // actingAs() to a *different* user via a real get() within one
+        // shared test session needs a flush first; no real browser session
+        // ever authenticates as more than one user at a time.
         $this->actingAs($admin)->get('/admin/dashboard')->assertOk()->assertSee('Platform Dashboard');
+        session()->flush();
         $this->actingAs($landlord)->get('/landlord/dashboard')->assertOk()->assertSee('how your properties are performing');
+        session()->flush();
         $this->actingAs($tenantUser)->get('/tenant/dashboard')->assertOk()->assertSee('Welcome');
         $this->actingAs($tenantUser)->get('/tenant/rent')->assertOk();
 
+        session()->flush();
         $this->actingAs($landlord)->get('/manage/properties')->assertOk();
         $this->actingAs($landlord)->get('/manage/tenants')->assertOk();
         $this->actingAs($landlord)->get('/manage/tenancies')->assertOk();
@@ -52,6 +67,7 @@ class CoreSystemTest extends TestCase
 
         $admin = User::role('admin')->firstOrFail();
         $landlord = User::role('landlord')->firstOrFail();
+        app(PaymentGatewayService::class)->confirmCollectionMethod($landlord->id, 'manual');
 
         // Kats Agencies admin oversees the platform and landlords, not day-to-day property/tenant/rent operations.
         $adminOnlyRoutes = [
@@ -71,8 +87,14 @@ class CoreSystemTest extends TestCase
         ];
 
         foreach ($adminOnlyRoutes as $route) {
+            // Pre-deployment hardening (SA-10) added AuthenticateSession
+            // globally — see ProfileTest's identical fix for why switching
+            // actingAs() to a *different* user via a real get() within one
+            // shared test session needs a flush first.
             $this->actingAs($admin)->get($route)->assertOk();
+            session()->flush();
             $this->actingAs($landlord)->get($route)->assertForbidden();
+            session()->flush();
         }
 
         // Property/tenant/rent management is exclusively the landlord's domain.
@@ -87,7 +109,9 @@ class CoreSystemTest extends TestCase
 
         foreach ($landlordOnlyRoutes as $route) {
             $this->actingAs($landlord)->get($route)->assertOk();
+            session()->flush();
             $this->actingAs($admin)->get($route)->assertForbidden();
+            session()->flush();
         }
     }
 
@@ -104,6 +128,13 @@ class CoreSystemTest extends TestCase
         ]);
         $landlordB->syncRoles(['landlord']);
 
+        // Property management is gated behind collection-method onboarding
+        // (see EnsureCollectionMethodConfirmed) — this test is about
+        // cross-landlord data scoping, not onboarding, so both are treated
+        // as already set up.
+        app(PaymentGatewayService::class)->confirmCollectionMethod($landlordA->id, 'manual');
+        app(PaymentGatewayService::class)->confirmCollectionMethod($landlordB->id, 'manual');
+
         $propertyA = Property::create(['landlord_id' => $landlordA->id, 'name' => 'Property A', 'status' => 'active']);
         $propertyB = Property::create(['landlord_id' => $landlordB->id, 'name' => 'Property B', 'status' => 'active']);
 
@@ -111,6 +142,12 @@ class CoreSystemTest extends TestCase
         $indexAsA->assertOk()->assertSee('Property A')->assertDontSee('Property B');
 
         $this->actingAs($landlordA)->get('/manage/properties/'.$propertyB->id.'/edit')->assertForbidden();
+
+        // Pre-deployment hardening (SA-10) added AuthenticateSession
+        // globally — see ProfileTest's identical fix for why switching
+        // actingAs() to a *different* user via a real get() within one
+        // shared test session needs a flush first.
+        session()->flush();
         $this->actingAs($landlordB)->get('/manage/properties/'.$propertyA->id.'/edit')->assertForbidden();
     }
 

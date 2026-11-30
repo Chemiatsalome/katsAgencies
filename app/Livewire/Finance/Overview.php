@@ -75,6 +75,12 @@ class Overview extends Component
             'heldPendingDisbursement' => $disbursements->owed($landlordId),
             'daysUntilNextRelease' => $disbursements->daysUntilNextRelease(),
             'directCollectionConfigured' => app(PaymentGatewayService::class)->isDirectlyConfigured($landlordId),
+            // Same discontinued-method check as Settings\Index — a landlord
+            // still holding the legacy 'platform' value needs the same
+            // "choose a supported method" prompt here too, since this is
+            // the page that otherwise most strongly implies Kats is still
+            // actively collecting rent for them.
+            'collectionMethod' => app(PaymentGatewayService::class)->collectionMethod($landlordId),
         ]);
     }
 }

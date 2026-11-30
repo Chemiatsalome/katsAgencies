@@ -83,6 +83,22 @@
                             @endforeach
                         </ul>
                     </div>
+                    <div class="bg-white shadow-sm rounded-lg border border-brand-border p-6 col-span-2">
+                        <h3 class="text-sm font-semibold text-charcoal mb-1">Kenya Rental Income Tax (MRI)</h3>
+                        <p class="text-xs text-brand-slate mb-3">
+                            The Monthly Rental Income rate used in the Tax &amp; Rental Income section's estimate for every landlord.
+                            KRA's own published guidance is currently inconsistent between 7.5% and 10%, and a 2026 Finance Bill proposal to raise it is of unconfirmed enactment status —
+                            update this the moment KRA's current position is confirmed, rather than waiting on a deployment.
+                        </p>
+                        <form wire:submit="saveTaxSettings" class="flex items-end gap-3 max-w-sm">
+                            <div class="flex-1">
+                                <x-input-label value="MRI Rate (%)" />
+                                <x-text-input type="number" step="0.1" min="0" max="100" wire:model="kra_mri_rate_percent" class="mt-1 block w-full" />
+                                <x-input-error :messages="$errors->get('kra_mri_rate_percent')" class="mt-1" />
+                            </div>
+                            <x-primary-button type="submit">Save</x-primary-button>
+                        </form>
+                    </div>
                 </div>
             @elseif ($tab === 'property')
                 <div class="grid grid-cols-3 gap-6 max-w-4xl">
@@ -119,7 +135,7 @@
                     <div class="flex items-center justify-between">
                         <div>
                             <h3 class="text-sm font-semibold text-charcoal">Kats Paybill (M-Pesa)</h3>
-                            <p class="text-xs text-brand-slate mt-1">The platform's own paybill — every tenant whose landlord hasn't set up direct collection pays into this.</p>
+                            <p class="text-xs text-brand-slate mt-1">The platform's own paybill — used for landlords' SMS wallet top-ups. Kats no longer collects new rent on any landlord's behalf, so no new tenant rent payment is ever routed here; it only still shows past rent collected this way before that change (see Disbursements).</p>
                         </div>
                         <x-status-badge :status="$platformConfigured ? 'active' : 'inactive'" />
                     </div>

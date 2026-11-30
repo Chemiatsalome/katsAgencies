@@ -12,21 +12,35 @@ use Illuminate\Support\Facades\Log;
 use RuntimeException;
 
 /**
- * M-Pesa (Safaricom Daraja) STK-push collection, with two possible
- * destinations per landlord:
+ * M-Pesa (Safaricom Daraja) STK-push collection for rent, with one
+ * supported destination per landlord:
  *
  * - "direct": the landlord has registered their own shortcode + Daraja
  *   passkey (see LandlordSetting payout_shortcode/payout_shortcode_type/
  *   mpesa_passkey) — rent settles straight into their account, Kats never
  *   touches it, nothing to disburse.
- * - "platform": the landlord hasn't (the common case) — rent settles into
- *   Kats' own paybill (config('services.mpesa')) and is disbursed out to
- *   them separately (see DisbursementService).
+ * - "manual": the landlord collects rent outside the platform and records
+ *   it (or a tenant reports it for confirmation) — no M-Pesa destination
+ *   at all, by design.
  *
- * Either way, the Consumer Key/Secret identifying the calling Daraja *app*
- * are always Kats' own shared ones — only the receiving shortcode (and its
- * passkey, which Safaricom ties to that one shortcode) ever needs to be the
- * landlord's.
+ * "platform" (Kats' own paybill, holding rent for later disbursement — see
+ * DisbursementService) is a DISCONTINUED business model, kept here only as
+ * a legacy value a landlord's stored `collection_method` can still contain
+ * from before this change. It is no longer selectable (see
+ * Settings\Index::saveCollectionMethod()) and no longer yields a working
+ * M-Pesa destination (see collectionModeFor() below) — Kats no longer
+ * collects, holds or disburses rent on any landlord's behalf. Historical
+ * 'platform'-mode Payment/MpesaTransaction rows and any still-undisbursed
+ * balance are preserved and remain visible/resolvable through
+ * DisbursementService and the admin Disbursements screen; only the ability
+ * to collect *new* rent this way is removed.
+ *
+ * The Consumer Key/Secret identifying the calling Daraja *app* are always
+ * Kats' own shared ones — only the receiving shortcode (and its passkey,
+ * which Safaricom ties to that one shortcode) ever needs to be the
+ * landlord's. The same shared platform credentials also back
+ * initiatePlatformStkPush() below, used for Kats' own SMS wallet top-ups —
+ * that use is unrelated to rent collection and is unaffected by this.
  */
 class PaymentGatewayService
 {
@@ -38,7 +52,79 @@ class PaymentGatewayService
 
     public function isPlatformConfigured(): bool
     {
-        return (bool) $this->platformSetting('shortcode') && (bool) $this->platformEncryptedSetting('passkey');
+        return (bool) $this->platformSetting('consumer_key')
+            && (bool) $this->platformEncryptedSetting('consumer_secret')
+            && (bool) $this->platformSetting('shortcode')
+            && (bool) $this->platformEncryptedSetting('passkey');
+    }
+
+    /**
+     * How this landlord has chosen to collect rent — 'manual' (the default
+     * for every new landlord until they explicitly confirm otherwise) or
+     * 'direct' (their own shortcode). This is a deliberate choice, tracked
+     * separately from whether direct-collection credentials happen to be
+     * filled in — see isCollectionMethodConfirmed()/collectionModeFor().
+     *
+     * May still return the legacy 'platform' value for a landlord who
+     * chose it before that method was discontinued — never silently
+     * rewritten here; see this class's own docblock and the Settings page,
+     * which prompts them to choose a supported method instead.
+     */
+    public function collectionMethod(int $landlordId): string
+    {
+        return (string) LandlordSetting::get($landlordId, 'collection_method', 'manual');
+    }
+
+    /**
+     * Whether this landlord has gone through — or been grandfathered past,
+     * see the collection-method backfill migration — the mandatory
+     * payment-method onboarding step. False blocks payment-dependent
+     * navigation (see EnsureCollectionMethodConfirmed) and the dashboard
+     * onboarding banner.
+     */
+    public function isCollectionMethodConfirmed(int $landlordId): bool
+    {
+        return (bool) LandlordSetting::get($landlordId, 'collection_method_confirmed_at');
+    }
+
+    public function confirmCollectionMethod(int $landlordId, string $method): void
+    {
+        LandlordSetting::set($landlordId, 'collection_method', $method);
+        LandlordSetting::set($landlordId, 'collection_method_confirmed_at', now()->toDateTimeString());
+    }
+
+    /**
+     * Direct collection can't be proven correct the moment credentials are
+     * saved — Safaricom has no "verify this passkey" endpoint independent
+     * of an actual STK push settling. So this starts 'pending_validation'
+     * whenever credentials are (re)saved, flips to 'active' the first time
+     * a real direct-mode payment actually settles (see
+     * MpesaCallbackController::recordSuccessfulPayment()), and flips to
+     * 'error' the moment Safaricom itself rejects a push request at the
+     * API level (see initiateStkPush() below) — never on a tenant simply
+     * cancelling or mistyping their PIN, which is a callback-level outcome,
+     * not a credentials problem.
+     */
+    public function directCollectionStatus(int $landlordId): string
+    {
+        return (string) LandlordSetting::get($landlordId, 'direct_collection_status', 'pending_validation');
+    }
+
+    public function markDirectCollectionPendingValidation(int $landlordId): void
+    {
+        LandlordSetting::set($landlordId, 'direct_collection_status', 'pending_validation');
+    }
+
+    public function markDirectCollectionActive(int $landlordId): void
+    {
+        if ($this->directCollectionStatus($landlordId) !== 'active') {
+            LandlordSetting::set($landlordId, 'direct_collection_status', 'active');
+        }
+    }
+
+    public function markDirectCollectionError(int $landlordId): void
+    {
+        LandlordSetting::set($landlordId, 'direct_collection_status', 'error');
     }
 
     /**
@@ -59,10 +145,25 @@ class PaymentGatewayService
         return Setting::getEncrypted("mpesa_{$key}", config("services.mpesa.{$key}"));
     }
 
-    /** Which shortcode a push for this landlord will actually settle into. */
-    public function collectionModeFor(int $landlordId): string
+    /**
+     * Which shortcode a push for this landlord will actually settle into,
+     * or null when no M-Pesa option is available at all — the landlord has
+     * chosen manual tracking (no gateway involved by design), chosen direct
+     * collection but a prior push already proved the credentials don't work
+     * (status 'error'; a tenant's STK push must not keep hitting a
+     * shortcode already known to reject it), or is still sitting on the
+     * discontinued 'platform' value (see this class's docblock) — which
+     * never yields a destination here, regardless of when it was chosen.
+     * Kats no longer collects new rent on any landlord's behalf.
+     */
+    public function collectionModeFor(int $landlordId): ?string
     {
-        return $this->isDirectlyConfigured($landlordId) ? 'direct' : 'platform';
+        return match ($this->collectionMethod($landlordId)) {
+            'direct' => ($this->directCollectionStatus($landlordId) === 'error' || ! $this->isDirectlyConfigured($landlordId))
+                ? null
+                : 'direct',
+            default => null,
+        };
     }
 
     /**
@@ -231,7 +332,21 @@ class PaymentGatewayService
             ? (string) LandlordSetting::getEncrypted($landlordId, 'mpesa_passkey')
             : (string) $this->platformEncryptedSetting('passkey');
 
-        return $this->performStkPush($shortcode, $passkey, $phone, $amount, $accountReference, $description);
+        try {
+            return $this->performStkPush($shortcode, $passkey, $phone, $amount, $accountReference, $description);
+        } catch (RuntimeException $e) {
+            // Safaricom rejecting the request itself (not a later callback
+            // outcome — see the docblock on directCollectionStatus()) is the
+            // one honest signal this system has that a landlord's own
+            // shortcode/passkey don't actually work. Only meaningful for
+            // 'direct' — a platform-side failure means Kats' own credentials
+            // are broken, which is a platform problem, not this landlord's.
+            if ($direct) {
+                $this->markDirectCollectionError($landlordId);
+            }
+
+            throw $e;
+        }
     }
 
     /**

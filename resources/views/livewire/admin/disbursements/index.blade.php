@@ -9,10 +9,12 @@
             @endif
 
             <p class="text-sm text-brand-slate max-w-2xl">
-                Rent tenants pay via M-Pesa lands in Kats Agencies' own paybill first. Record here whenever a landlord has
-                actually been paid out — the transfer itself happens outside this system (M-Pesa or bank), this just keeps
-                the ledger accurate. Recording a payout notifies the landlord and asks them to confirm receipt; it does not
-                mark the money as received on its own. Scheduled release day: the 10th of each month,
+                Kats no longer collects new rent on landlords' behalf — this screen is now only for settling what's left
+                from before that change, where rent tenants paid via M-Pesa landed in Kats Agencies' own paybill. Record
+                here whenever a landlord has actually been paid out — the transfer itself happens outside this system
+                (M-Pesa or bank), this just keeps the ledger accurate. Recording a payout notifies the landlord and asks
+                them to confirm receipt; it does not mark the money as received on its own. Scheduled release day: the
+                10th of each month,
                 <span class="font-medium text-charcoal">{{ $daysUntilNextRelease === 0 ? 'today' : $daysUntilNextRelease.' day'.($daysUntilNextRelease === 1 ? '' : 's').' away' }}</span>.
             </p>
 
@@ -97,7 +99,7 @@
                                                     <x-text-input id="destinationShortcode" type="text" wire:model="destinationShortcode" class="mt-1 block w-36" />
                                                 </div>
                                                 <div>
-                                                    <x-input-label for="reference" value="Reference (optional)" />
+                                                    <x-input-label for="reference" value="Reference (or attach a receipt below)" />
                                                     <x-text-input id="reference" type="text" wire:model="reference" class="mt-1 block w-48" placeholder="M-Pesa/bank confirmation code" />
                                                     <x-input-error :messages="$errors->get('reference')" class="mt-1" />
                                                 </div>
@@ -117,12 +119,12 @@
                                                     <x-text-input id="notes" type="text" wire:model="notes" class="mt-1 block w-full" />
                                                 </div>
                                                 <div>
-                                                    <x-input-label for="evidence" value="Receipt / evidence (optional, PDF/JPG/PNG)" />
+                                                    <x-input-label for="evidence" value="Receipt / evidence (or enter a reference above; PDF/JPG/PNG)" />
                                                     <input id="evidence" type="file" wire:model="evidence" accept=".pdf,.jpg,.jpeg,.png" class="mt-1 block text-sm" />
                                                     <div wire:loading wire:target="evidence" class="text-xs text-brand-slate mt-1">Uploading…</div>
                                                     <x-input-error :messages="$errors->get('evidence')" class="mt-1" />
                                                 </div>
-                                                <x-primary-button type="submit">Record Disbursement</x-primary-button>
+                                                <x-primary-button type="submit" wire:loading.attr="disabled" wire:target="confirmDisburse">Record Disbursement</x-primary-button>
                                                 <button type="button" wire:click="cancelDisburse" class="text-sm text-brand-slate hover:text-charcoal">Cancel</button>
                                             </div>
                                         </form>
