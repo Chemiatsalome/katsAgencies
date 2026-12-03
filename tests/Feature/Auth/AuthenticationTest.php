@@ -56,18 +56,22 @@ class AuthenticationTest extends TestCase
 
     public function test_navigation_menu_can_be_rendered(): void
     {
+        $this->seed(\Database\Seeders\RoleSeeder::class);
+
         $user = User::factory()->create();
+        $user->assignRole('landlord');
 
         $this->actingAs($user);
 
-        // /profile is the one page shared by every role and still uses the
-        // generic app layout; role dashboards (admin/landlord/tenant) each
-        // have their own dedicated sidebar layout instead of this component.
+        // /profile is the one account-settings page shared by every role —
+        // it renders on the same sidebar layout as the rest of that role's
+        // pages (see App\Livewire\Profile\Index) rather than a standalone
+        // layout of its own.
         $response = $this->get('/profile');
 
         $response
             ->assertOk()
-            ->assertSeeVolt('layout.navigation');
+            ->assertSeeVolt('profile.update-profile-information-form');
     }
 
     public function test_users_can_logout(): void

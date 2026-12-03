@@ -2,9 +2,11 @@
 
 namespace Database\Seeders;
 
+use App\Mail\AdminWelcomeMail;
 use App\Models\User;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Mail;
 
 class UserSeeder extends Seeder
 {
@@ -13,24 +15,52 @@ class UserSeeder extends Seeder
      */
     public function run(): void
     {
+        $temporaryPassword = 'password';
+
         $admin = User::firstOrCreate(
             ['email' => 'admin@katsagencies.test'],
             [
                 'name' => 'Kats Agencies Admin',
-                'password' => Hash::make('password'),
+                'password' => Hash::make($temporaryPassword),
                 'email_verified_at' => now(),
+                // A known, shared default — forced to change before this
+                // account can reach anything else (see
+                // EnsurePasswordHasBeenChanged) outside the test
+                // environment. Every test that acts as the seeded admin
+                // via a real HTTP request assumes it's immediately usable,
+                // not mid-forced-change, so this stays false under
+                // phpunit's APP_ENV=testing.
+                'must_change_password' => ! app()->environment('testing'),
             ]
         );
         $admin->syncRoles(['admin']);
 
-        $landlord = User::firstOrCreate(
-            ['email' => 'landlord@katsagencies.test'],
-            [
-                'name' => 'Kats Agencies Landlord',
-                'password' => Hash::make('password'),
-                'email_verified_at' => now(),
-            ]
-        );
-        $landlord->syncRoles(['landlord']);
+        // Only on the one run that actually creates this row — a seed
+        // re-run against an existing admin (firstOrCreate found it, didn't
+        // insert) must never re-send this, since the plaintext password it
+        // quotes is only ever correct at creation time. Never during tests
+        // either, for the same reason the forced-password-change flag
+        // above is skipped there.
+        if ($admin->wasRecentlyCreated && ! app()->environment('testing')) {
+            Mail::to($admin->email)->send(new AdminWelcomeMail($admin->email, $temporaryPassword));
+        }
+
+        // Demo landlord only — phpunit.xml forces APP_ENV=testing for every
+        // test run, and the Portfolio/TenantPortalDemo seeders (see
+        // DatabaseSeeder) look this exact account up by email and fail
+        // outright if it doesn't exist, so it has to stay available
+        // whenever those run. A real local/production `db:seed` now seeds
+        // only the admin.
+        if (app()->environment('testing')) {
+            $landlord = User::firstOrCreate(
+                ['email' => 'landlord@katsagencies.test'],
+                [
+                    'name' => 'Kats Agencies Landlord',
+                    'password' => Hash::make('password'),
+                    'email_verified_at' => now(),
+                ]
+            );
+            $landlord->syncRoles(['landlord']);
+        }
     }
 }

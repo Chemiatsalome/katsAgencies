@@ -13,8 +13,13 @@
                 <form wire:submit="save" class="bg-white shadow-sm rounded-lg border border-brand-border p-6 space-y-5">
                     <div class="flex items-center justify-between">
                         <h3 class="text-sm font-semibold text-charcoal">Contact Information</h3>
-                        <a href="{{ route('profile') }}" wire:navigate class="text-xs text-teal hover:underline">Change your name or password</a>
+                        <a href="{{ route('profile') }}" wire:navigate class="text-xs text-teal hover:underline">Change your login email or password</a>
                     </div>
+                    <p class="text-xs text-brand-slate -mt-3">
+                        These details are what your landlord sees and where rent reminders are sent — separate from
+                        the email/password you sign in with. Changing your login email on the other page does not
+                        change your contact email here.
+                    </p>
 
                     <div class="grid grid-cols-2 gap-4">
                         <div>
@@ -75,8 +80,10 @@
 
                     <button
                         wire:click="closeAccount"
+                        wire:loading.attr="disabled"
+                        wire:target="closeAccount"
                         wire:confirm="Close your account? You will be logged out and will need your landlord to re-invite you for portal access again."
-                        class="text-danger hover:underline text-xs font-medium"
+                        class="text-danger hover:underline text-xs font-medium disabled:opacity-50"
                     >Close My Account</button>
                 </div>
             </div>

@@ -2,6 +2,7 @@
 
 use App\Models\LandlordSetting;
 use App\Models\User;
+use App\Rules\ValidPhoneNumber;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Session;
 use Illuminate\Validation\Rule;
@@ -40,7 +41,7 @@ new class extends Component
         $rules = [
             'name' => ['required', 'string', 'max:255'],
             'email' => ['required', 'string', 'lowercase', 'email', 'max:255', Rule::unique(User::class)->ignore($user->id)],
-            'phone' => ['nullable', 'string', 'max:20'],
+            'phone' => ['nullable', 'string', 'max:20', new ValidPhoneNumber($user->country_code ?? 'KE')],
         ];
 
         if ($user->hasRole('landlord')) {
@@ -97,6 +98,14 @@ new class extends Component
     @if (auth()->user()->hasRole('landlord'))
         <div class="mt-4 rounded-md bg-warning/10 border border-warning/30 text-charcoal text-sm px-4 py-3">
             Your name, phone, email and address here are pulled directly into every tenancy agreement generated from the system template — as the landlord/lessor details tenants see and sign against. Please double-check them for accuracy before sending any contract.
+        </div>
+    @endif
+
+    @if (auth()->user()->hasRole('tenant'))
+        <div class="mt-4 rounded-md bg-warning/10 border border-warning/30 text-charcoal text-sm px-4 py-3">
+            This is your login email and phone — used only to sign in. It does not change the contact details your
+            landlord sees or where rent reminders are sent. Update those on your
+            <a href="{{ route('tenant.profile') }}" wire:navigate class="text-teal hover:underline">My Profile</a> page instead.
         </div>
     @endif
 

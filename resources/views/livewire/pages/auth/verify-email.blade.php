@@ -37,7 +37,11 @@ new #[Layout('layouts.guest')] class extends Component
 
 <div>
     <div class="mb-4 text-sm text-brand-slate">
-        {{ __('Thanks for signing up! Before getting started, could you verify your email address by clicking on the link we just emailed to you? If you didn\'t receive the email, we will gladly send you another.') }}
+        @if (Auth::user()->isAwaitingEmailVerification())
+            {{ __("Your landlord application has already been approved — the only thing left is confirming your email address. Click the link we emailed you, and you'll be taken straight to your dashboard.") }}
+        @else
+            {{ __('Thanks for signing up! Before getting started, could you verify your email address by clicking on the link we just emailed to you? If you didn\'t receive the email, we will gladly send you another.') }}
+        @endif
     </div>
 
     @if (session('status') == 'verification-link-sent')

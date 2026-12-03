@@ -31,6 +31,26 @@ class EnsureAccountIsActive
         }
 
         if ($user->status === 'inactive' && $user->hasRole('landlord')) {
+            // Email verification is an independent gate from admin approval
+            // (see User::isAwaitingEmailVerification()) — a landlord must be
+            // able to verify their address whether or not an admin has
+            // reviewed them yet, so this is reachable unconditionally,
+            // before either of the state-specific redirects below.
+            if ($request->routeIs('verification.notice', 'verification.verify')
+                || $this->isLivewireRequestFrom($request, 'verification.notice')) {
+                return $next($request);
+            }
+
+            // Already approved — the only remaining blocker is confirming
+            // their email, so send them to that flow (which also lets them
+            // resend the link) instead of the generic "awaiting review"
+            // page, which would be actively misleading once review has
+            // already happened. ActivateApprovedLandlordOnVerification is
+            // what clears this state once they verify.
+            if ($user->isAwaitingEmailVerification()) {
+                return redirect()->route('verification.notice');
+            }
+
             if ($request->routeIs('pending-approval') || $this->isLivewireRequestFrom($request, 'pending-approval')) {
                 return $next($request);
             }

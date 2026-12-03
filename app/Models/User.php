@@ -13,14 +13,15 @@ use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\URL;
 use Spatie\Activitylog\LogOptions;
 use Spatie\Activitylog\Traits\LogsActivity;
 use Spatie\Permission\Traits\HasRoles;
 
 #[Fillable([
-    'name', 'email', 'password', 'phone', 'status', 'approved_at',
+    'name', 'email', 'password', 'phone', 'country_code', 'status', 'approved_at',
     'national_id', 'business_name', 'property_location', 'intended_unit_count',
-    'email_verified_at',
+    'email_verified_at', 'must_change_password',
 ])]
 #[Hidden(['password', 'remember_token', 'national_id'])]
 class User extends Authenticatable implements MustVerifyEmail
@@ -33,14 +34,14 @@ class User extends Authenticatable implements MustVerifyEmail
         return $this->hasMany(Property::class, 'landlord_id');
     }
 
-    public function disbursements(): HasMany
-    {
-        return $this->hasMany(Disbursement::class, 'landlord_id');
-    }
-
     public function tenant(): HasOne
     {
         return $this->hasOne(Tenant::class);
+    }
+
+    public function landlordSubscription(): HasOne
+    {
+        return $this->hasOne(LandlordSubscription::class);
     }
 
     public function assignedComplaints(): HasMany
@@ -89,6 +90,39 @@ class User extends Authenticatable implements MustVerifyEmail
     }
 
     /**
+     * An admin has already approved this landlord, but activation was
+     * deliberately withheld at approval time because they hadn't confirmed
+     * their email yet (see Applications::approve()) — distinct from
+     * isPendingApproval() (no admin decision at all yet). Whoever verifies
+     * the email next (ActivateApprovedLandlordOnVerification) is what
+     * finally flips `status` to active.
+     */
+    public function isAwaitingEmailVerification(): bool
+    {
+        return $this->status !== 'active'
+            && $this->approved_at !== null
+            && $this->hasRole('landlord')
+            && ! $this->hasVerifiedEmail();
+    }
+
+    /**
+     * A signed, non-expiring-too-soon verification link generated on demand
+     * — mirrors Illuminate\Auth\Notifications\VerifyEmail's own URL exactly
+     * (same route, same id/hash signature) so a link embedded in a custom
+     * email (e.g. the approved-but-unverified notice) verifies identically
+     * to the one Laravel's built-in notification would send, without
+     * invalidating any link already in the landlord's inbox.
+     */
+    public function verificationUrl(): string
+    {
+        return URL::temporarySignedRoute(
+            'verification.verify',
+            now()->addMinutes(config('auth.verification.expire', 60)),
+            ['id' => $this->getKey(), 'hash' => sha1($this->getEmailForVerification())]
+        );
+    }
+
+    /**
      * The landlord whose data this user should see — themselves if they are a
      * landlord, the landlord they've been delegated to if they're a manager,
      * or null (unscoped, e.g. admin) otherwise. Preserves the existing
@@ -105,6 +139,21 @@ class User extends Authenticatable implements MustVerifyEmail
         }
 
         return null;
+    }
+
+    /**
+     * The name a tenant-facing message should use for "who manages this
+     * tenancy" — never Kats itself (Kats only provides the platform; see
+     * the Rent/Payment/Invitation templates, which always say "[Management
+     * Name] | Powered by Kats Agencies"). Prefers the landlord's actual
+     * registered business name (the `business_name` column, captured at
+     * landlord onboarding) over their own personal account name — falls
+     * back to the account name only when no business name was ever given,
+     * rather than inventing one or leaving a blank placeholder.
+     */
+    public function managementDisplayName(): string
+    {
+        return $this->business_name ?: $this->name;
     }
 
     public function isManager(): bool
@@ -159,6 +208,7 @@ class User extends Authenticatable implements MustVerifyEmail
             'approved_at' => 'datetime',
             'password' => 'hashed',
             'intended_unit_count' => 'integer',
+            'must_change_password' => 'boolean',
         ];
     }
 

@@ -48,6 +48,9 @@ new #[Layout('layouts.guest')] class extends Component
                 $user->forceFill([
                     'password' => Hash::make($this->password),
                     'remember_token' => Str::random(60),
+                    // Same as the normal "Update Password" form — a
+                    // self-chosen password clears the forced-change gate.
+                    'must_change_password' => false,
                 ])->save();
 
                 event(new PasswordReset($user));
@@ -97,9 +100,9 @@ new #[Layout('layouts.guest')] class extends Component
         </div>
 
         <div class="flex items-center justify-end mt-4">
-            <x-primary-button>
+            <x-loading-button target="resetPassword" loading-text="Resetting…">
                 {{ __('Reset Password') }}
-            </x-primary-button>
+            </x-loading-button>
         </div>
     </form>
 </div>

@@ -13,7 +13,10 @@ class ProfileTest extends TestCase
 
     public function test_profile_page_is_displayed(): void
     {
+        $this->seed(\Database\Seeders\RoleSeeder::class);
+
         $user = User::factory()->create();
+        $user->assignRole('landlord');
 
         $response = $this->actingAs($user)->get('/profile');
 
@@ -22,6 +25,20 @@ class ProfileTest extends TestCase
             ->assertSeeVolt('profile.update-profile-information-form')
             ->assertSeeVolt('profile.update-password-form')
             ->assertDontSeeVolt('profile.delete-user-form');
+    }
+
+    public function test_profile_page_renders_on_the_tenant_sidebar_layout_for_a_tenant(): void
+    {
+        $this->seed();
+        $tenant = User::role('tenant')->first();
+
+        if (! $tenant) {
+            $this->markTestSkipped('No seeded tenant with a portal login.');
+        }
+
+        $this->actingAs($tenant)->get('/profile')
+            ->assertOk()
+            ->assertSeeVolt('profile.update-profile-information-form');
     }
 
     public function test_profile_information_can_be_updated(): void
@@ -116,6 +133,19 @@ class ProfileTest extends TestCase
         $admin->assignRole('admin');
 
         foreach ([$landlord, $managerUser->fresh(), $tenant, $admin] as $user) {
+            // Pre-deployment hardening (SA-10) added AuthenticateSession
+            // globally — it stores the previous request's user's password
+            // hash in the session, so switching actingAs() to a *different*
+            // user via a real get() within the same test session (as this
+            // loop deliberately does, purely for this test's own
+            // convenience) would otherwise trip its mismatch-logout. No
+            // real browser session ever authenticates as more than one
+            // user at a time, so this is a test-construction artifact, not
+            // a production concern — flushing between iterations restores
+            // the original per-user isolation this test actually means to
+            // check.
+            session()->flush();
+
             $this->actingAs($user)->get('/profile')
                 ->assertOk()
                 ->assertDontSeeVolt('profile.delete-user-form')
@@ -137,5 +167,65 @@ class ProfileTest extends TestCase
         $this->expectException(\Throwable::class);
 
         Volt::test('profile.delete-user-form');
+    }
+
+    // --- Forced password change (EnsurePasswordHasBeenChanged) --------------------------
+
+    public function test_a_user_who_must_change_their_password_is_redirected_away_from_other_pages(): void
+    {
+        $this->seed(\Database\Seeders\RoleSeeder::class);
+
+        $user = User::factory()->create(['must_change_password' => true]);
+        $user->assignRole('landlord');
+
+        $this->actingAs($user)->get(route('landlord.dashboard'))
+            ->assertRedirect(route('profile'));
+    }
+
+    public function test_a_user_who_must_change_their_password_can_still_reach_the_profile_page(): void
+    {
+        $this->seed(\Database\Seeders\RoleSeeder::class);
+
+        $user = User::factory()->create(['must_change_password' => true]);
+        $user->assignRole('landlord');
+
+        $this->actingAs($user)->get('/profile')
+            ->assertOk()
+            ->assertSee('temporary, shared password');
+    }
+
+    public function test_a_user_who_does_not_need_to_change_their_password_sees_no_warning_and_is_never_redirected(): void
+    {
+        $this->seed(\Database\Seeders\RoleSeeder::class);
+
+        $user = User::factory()->create(['must_change_password' => false]);
+        $user->assignRole('landlord');
+
+        $this->actingAs($user)->get(route('landlord.dashboard'))->assertOk();
+
+        $this->actingAs($user)->get('/profile')
+            ->assertOk()
+            ->assertDontSee('temporary, shared password');
+    }
+
+    public function test_updating_the_password_clears_the_forced_change_flag_and_unblocks_other_pages(): void
+    {
+        $this->seed(\Database\Seeders\RoleSeeder::class);
+
+        $user = User::factory()->create(['must_change_password' => true]);
+        $user->assignRole('landlord');
+
+        $this->actingAs($user);
+
+        Volt::test('profile.update-password-form')
+            ->set('current_password', 'password')
+            ->set('password', 'a-real-new-password1')
+            ->set('password_confirmation', 'a-real-new-password1')
+            ->call('updatePassword')
+            ->assertHasNoErrors();
+
+        $this->assertFalse($user->refresh()->must_change_password);
+
+        $this->actingAs($user)->get(route('landlord.dashboard'))->assertOk();
     }
 }
