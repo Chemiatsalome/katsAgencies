@@ -57,7 +57,7 @@
                         </button>
                     @endif
                     @if ($tenancy->balance() > 0)
-                        <button wire:click="sendReminder" class="text-xs sm:text-sm text-charcoal border border-brand-border rounded-md px-2 py-1 sm:px-3 sm:py-1.5 hover:bg-offwhite">
+                        <button wire:click="previewReminder" class="text-xs sm:text-sm text-charcoal border border-brand-border rounded-md px-2 py-1 sm:px-3 sm:py-1.5 hover:bg-offwhite">
                             Send Reminder
                         </button>
                     @endif
@@ -86,7 +86,13 @@
             </div>
         @endif
         @if (session('status'))
-            <div x-data x-init="$el.scrollIntoView({behavior: 'smooth', block: 'center'})" class="bg-green-50 border border-green-200 text-green-800 text-sm rounded-md px-4 py-2">{{ session('status') }}</div>
+            {{-- Pre-deployment UX fix: an action inside an already-open
+                 collapsible section (e.g. confirming a payment) used to
+                 yank the page back to this top banner every time, even
+                 though the landlord was already looking at the result
+                 further down. Only steal scroll focus here when no section
+                 is open — the landlord is clearly not mid-task elsewhere. --}}
+            <div x-data x-init="if (! {{ $this->anySectionOpen() ? 'true' : 'false' }}) $el.scrollIntoView({behavior: 'smooth', block: 'center'})" class="bg-green-50 border border-green-200 text-green-800 text-sm rounded-md px-4 py-2">{{ session('status') }}</div>
         @endif
         @if ($generatedInviteLink)
             <div x-data x-init="$el.scrollIntoView({behavior: 'smooth', block: 'center'})" class="bg-teal/5 border border-teal/30 rounded-md px-4 py-3 text-sm space-y-2">
@@ -95,14 +101,23 @@
                     <button wire:click="dismissInviteLink" class="text-brand-slate hover:text-charcoal text-xs">Dismiss</button>
                 </div>
 
-                @if ($generatedInviteWhatsappUrl)
-                    <a href="{{ $generatedInviteWhatsappUrl }}" target="_blank" rel="noopener"
-                       class="inline-flex items-center gap-2 px-3 py-1.5 text-sm rounded-md bg-[#25D366] text-white hover:bg-[#1ebe5b]">
-                        <x-whatsapp-icon />
-                        Send via WhatsApp
-                    </a>
-                @else
-                    <p class="text-xs text-warning">{{ $tenancy->tenant->name }} has no phone number on file, so there's no WhatsApp number to send to.</p>
+                <div class="flex flex-wrap items-center gap-2">
+                    <button wire:click="sendPortalInviteViaSms" class="inline-flex items-center gap-2 px-3 py-1.5 text-sm rounded-md bg-navy text-white hover:bg-navy-dark">Send via Kats SMS</button>
+                    @if ($generatedInviteWhatsappUrl)
+                        <a href="{{ $generatedInviteWhatsappUrl }}" target="_blank" rel="noopener"
+                           class="inline-flex items-center gap-2 px-3 py-1.5 text-sm rounded-md bg-[#25D366] text-white hover:bg-[#1ebe5b]">
+                            <x-whatsapp-icon />
+                            Send via WhatsApp
+                        </a>
+                    @endif
+                </div>
+                @if (! $generatedInviteWhatsappUrl)
+                    <p class="text-xs text-warning">{{ $tenancy->tenant->name }} has no phone number on file, so there's no WhatsApp or SMS option to send to.</p>
+                @endif
+                @if ($dispatchResult === 'sent')
+                    <p class="text-sm text-success font-medium">Sent via SMS.</p>
+                @elseif ($dispatchResult && str_starts_with($dispatchResult, 'not_sent:'))
+                    <p class="text-sm text-danger">{{ substr($dispatchResult, 9) }} <a href="{{ route('landlord.sms-wallet.index') }}" wire:navigate class="text-teal hover:underline">Top up →</a></p>
                 @endif
 
                 <p class="text-brand-slate">Or copy the link and share it another way:</p>
@@ -113,7 +128,7 @@
             </div>
         @endif
         @if (session('error'))
-            <div x-data x-init="$el.scrollIntoView({behavior: 'smooth', block: 'center'})" class="bg-red-50 border border-red-200 text-danger text-sm rounded-md px-4 py-2">
+            <div x-data x-init="if (! {{ $this->anySectionOpen() ? 'true' : 'false' }}) $el.scrollIntoView({behavior: 'smooth', block: 'center'})" class="bg-red-50 border border-red-200 text-danger text-sm rounded-md px-4 py-2">
                 {{ session('error') }}
                 @if (str_contains(session('error'), 'Contract Templates'))
                     <a href="{{ route('manage.contract-templates.index') }}" wire:navigate class="underline font-medium hover:text-red-900">Go to Contract Templates →</a>
@@ -358,13 +373,41 @@
             <x-stat-tile label="Monthly Rent" value="KSh {{ number_format($tenancy->monthly_rent) }}">
                 Due on the {{ \App\Models\Tenancy::ordinalDay($tenancy->dueDay()) }}
             </x-stat-tile>
-            <x-stat-tile
-                label="Rent Balance"
-                value="KSh {{ number_format($tenancy->balance()) }}"
-                tone="{{ $tenancy->balance() > 0 ? 'critical' : 'good' }}"
-                href="#rent-section"
-                onclick="document.getElementById('rent-section').open = true;"
-            >{{ $tenancy->balance() > 0 ? 'Outstanding' : 'Fully paid' }}</x-stat-tile>
+            {{--
+                Part 5: a negative "Rent Balance" (an overpayment, shown as
+                e.g. -180,000) reads as money owed to a landlord skimming
+                the dashboard, even though it's mathematically an
+                overpayment. balance() and advanceCreditAvailable() already
+                keep these as two separate, non-overlapping ledger figures
+                (see Tenancy's own docblocks) — this only changes which one
+                is labelled and shown, never how either is calculated.
+            --}}
+            @php $advanceCredit = $tenancy->advanceCreditAvailable(); @endphp
+            @if ($advanceCredit > 0)
+                <x-stat-tile
+                    label="Advance Credit"
+                    value="KSh {{ number_format($advanceCredit) }}"
+                    tone="good"
+                    href="#rent-section"
+                    onclick="document.getElementById('rent-section').open = true;"
+                >Held against future rent</x-stat-tile>
+            @elseif ($tenancy->balance() > 0)
+                <x-stat-tile
+                    label="Outstanding Rent"
+                    value="KSh {{ number_format($tenancy->balance()) }}"
+                    tone="critical"
+                    href="#rent-section"
+                    onclick="document.getElementById('rent-section').open = true;"
+                >Owed</x-stat-tile>
+            @else
+                <x-stat-tile
+                    label="Rent Balance"
+                    value="KSh 0"
+                    tone="good"
+                    href="#rent-section"
+                    onclick="document.getElementById('rent-section').open = true;"
+                >Fully paid</x-stat-tile>
+            @endif
             <x-stat-tile
                 label="Deposit Outstanding"
                 value="KSh {{ number_format($depositOutstanding) }}"
@@ -411,7 +454,7 @@
             </div>
         </div>
 
-        <details id="rent-section" class="scroll-mt-32 bg-white shadow-sm rounded-lg border border-brand-border open:shadow-md">
+        <details id="rent-section" wire:toggle="setSectionOpen('rent', $event.target.open)" class="scroll-mt-32 bg-white shadow-sm rounded-lg border border-brand-border open:shadow-md" @if ($openSections['rent']) open @endif>
             <summary class="px-5 py-4 cursor-pointer select-none text-sm font-semibold text-charcoal">Rent and Payments</summary>
 
             @can('update', $tenancy)
@@ -470,8 +513,14 @@
                                         @endif
                                     </td>
                                     <td class="px-5 py-2 text-right text-brand-slate">KSh {{ number_format($charge->amount_paid, 2) }}</td>
-                                    <td class="px-5 py-2 text-right {{ $grossBalance > 0 ? 'text-danger' : 'text-brand-slate' }}">
-                                        KSh {{ number_format($grossBalance, 2) }}
+                                    <td class="px-5 py-2 text-right {{ $grossBalance > 0 ? 'text-danger' : ($grossBalance < 0 ? 'text-success' : 'text-brand-slate') }}">
+                                        {{-- Part 5: this specific charge's own surplus shown as "credit",
+                                             never a bare negative number — same $grossBalance value, display only. --}}
+                                        @if ($grossBalance < 0)
+                                            KSh {{ number_format(abs($grossBalance), 2) }} credit
+                                        @else
+                                            KSh {{ number_format($grossBalance, 2) }}
+                                        @endif
                                     </td>
                                     <td class="px-5 py-2 text-right {{ $creditApplied > 0 ? 'text-teal' : 'text-gray-400' }}">
                                         {{ $creditApplied > 0 ? 'KSh '.number_format($creditApplied, 2) : '—' }}
@@ -550,9 +599,88 @@
                                                     class="text-danger hover:underline text-xs font-medium"
                                                 >Dispute</button>
                                             @endif
+                                            @can('correct', $payment)
+                                                <button wire:click="startEditingPayment({{ $payment->id }})" wire:loading.attr="disabled" wire:target="startEditingPayment({{ $payment->id }})" class="text-charcoal hover:underline text-xs font-medium ml-2 disabled:opacity-50">Edit</button>
+                                            @endcan
+                                            @if ($payment->activities->isNotEmpty())
+                                                <button wire:click="toggleCorrectionHistory({{ $payment->id }})" class="text-brand-slate hover:underline text-xs font-medium ml-2">{{ $viewingCorrectionHistoryFor === $payment->id ? 'Hide History' : 'View Correction History' }}</button>
+                                            @endif
                                         </td>
                                     @endcan
                                 </tr>
+                                @if ($editingPaymentId === $payment->id)
+                                    <tr>
+                                        <td colspan="6" class="px-5 py-4 bg-gray-50 border-t border-b border-brand-border">
+                                            <form wire:submit="updatePayment" class="space-y-3 max-w-xl">
+                                                <p class="text-xs text-brand-slate">Correcting the payment originally recorded on {{ $payment->getOriginal('payment_date') }} for KSh {{ number_format($payment->getOriginal('amount'), 2) }}.</p>
+                                                <div class="grid grid-cols-2 gap-3">
+                                                    <div>
+                                                        <x-input-label value="Amount Received (KSh)" />
+                                                        <x-text-input wire:model="edit_amount" type="number" step="0.01" class="mt-1 block w-full" />
+                                                        <x-input-error :messages="$errors->get('edit_amount')" class="mt-1" />
+                                                    </div>
+                                                    <div>
+                                                        <x-input-label value="Payment Date" />
+                                                        <x-text-input wire:model="edit_payment_date" type="date" class="mt-1 block w-full" />
+                                                        <x-input-error :messages="$errors->get('edit_payment_date')" class="mt-1" />
+                                                    </div>
+                                                    <div>
+                                                        <x-input-label value="Method" />
+                                                        <select wire:model="edit_method" class="mt-1 block w-full rounded-md border-brand-border text-sm">
+                                                            <option value="mpesa">M-Pesa</option>
+                                                            <option value="bank">Bank</option>
+                                                            <option value="cash">Cash</option>
+                                                            <option value="other">Other</option>
+                                                        </select>
+                                                        <x-input-error :messages="$errors->get('edit_method')" class="mt-1" />
+                                                    </div>
+                                                    <div>
+                                                        <x-input-label value="Reference Number" />
+                                                        <x-text-input wire:model="edit_reference_number" type="text" class="mt-1 block w-full" />
+                                                        <x-input-error :messages="$errors->get('edit_reference_number')" class="mt-1" />
+                                                    </div>
+                                                </div>
+                                                <div>
+                                                    <x-input-label value="Notes" />
+                                                    <textarea wire:model="edit_notes" rows="2" class="mt-1 block w-full rounded-md border-brand-border text-sm"></textarea>
+                                                </div>
+                                                <div>
+                                                    <x-input-label value="Reason for this correction (required)" />
+                                                    <textarea wire:model="correction_reason" rows="2" class="mt-1 block w-full rounded-md border-brand-border text-sm" placeholder="e.g. Amount was entered as 1,080,000 instead of 108,000"></textarea>
+                                                    <x-input-error :messages="$errors->get('correction_reason')" class="mt-1" />
+                                                </div>
+                                                <div class="flex items-center gap-3">
+                                                    <x-primary-button type="button" wire:click="updatePayment" wire:loading.attr="disabled" wire:target="updatePayment">Save Correction</x-primary-button>
+                                                    <x-secondary-button type="button" wire:click="cancelEditingPayment">Cancel</x-secondary-button>
+                                                </div>
+                                            </form>
+                                        </td>
+                                    </tr>
+                                @endif
+                                @if ($viewingCorrectionHistoryFor === $payment->id)
+                                    <tr>
+                                        <td colspan="6" class="px-5 py-4 bg-gray-50 border-t border-b border-brand-border">
+                                            <p class="text-xs font-semibold text-brand-slate mb-2">Correction History</p>
+                                            <ul class="space-y-2 text-xs text-brand-slate">
+                                                {{-- sortByDesc('id'), not created_at — activity_log's created_at has
+                                                     no sub-second precision, so two corrections made within the same
+                                                     second would otherwise sort ambiguously. --}}
+                                                @foreach ($payment->activities->sortByDesc('id') as $activity)
+                                                    <li class="border-l-2 border-brand-border pl-3">
+                                                        <span class="text-charcoal font-medium">{{ $activity->created_at->format('d M Y, H:i') }}</span>
+                                                        — by {{ $activity->causer?->name ?? 'System' }}
+                                                        @if (isset($activity->changes()['attributes']['amount']))
+                                                            — amount changed from KSh {{ number_format($activity->changes()['old']['amount'] ?? 0, 2) }} to KSh {{ number_format($activity->changes()['attributes']['amount'], 2) }}
+                                                        @endif
+                                                        @if ($activity->getExtraProperty('correction_reason'))
+                                                            <br>Reason: "{{ $activity->getExtraProperty('correction_reason') }}"
+                                                        @endif
+                                                    </li>
+                                                @endforeach
+                                            </ul>
+                                        </td>
+                                    </tr>
+                                @endif
                             @empty
                                 <tr>
                                     <td colspan="6" class="px-5 py-6 text-center text-gray-400">No payments recorded.</td>
@@ -564,7 +692,7 @@
             </div>
         </details>
 
-        <details id="deposit-section" class="scroll-mt-32 bg-white shadow-sm rounded-lg border border-brand-border open:shadow-md" @if ($showDeductionForm || $showRefundForm || $voidingDeductionId) open @endif>
+        <details id="deposit-section" wire:toggle="setSectionOpen('deposit', $event.target.open)" class="scroll-mt-32 bg-white shadow-sm rounded-lg border border-brand-border open:shadow-md" @if ($openSections['deposit'] || $showDeductionForm || $showRefundForm || $voidingDeductionId) open @endif>
             <summary class="px-5 py-4 cursor-pointer select-none flex items-center gap-2">
                 <span class="text-sm font-semibold text-charcoal">Security Deposit</span>
                 <x-status-badge :status="$tenancy->depositRefundStatus()" />
@@ -805,7 +933,7 @@
             </div>
         </details>
 
-        <details id="contract-section" class="scroll-mt-32 bg-white shadow-sm rounded-lg border border-brand-border open:shadow-md" @if ($showUploadForm) open @endif>
+        <details id="contract-section" wire:toggle="setSectionOpen('contract', $event.target.open)" class="scroll-mt-32 bg-white shadow-sm rounded-lg border border-brand-border open:shadow-md" @if ($openSections['contract'] || $showUploadForm) open @endif>
             <summary class="px-5 py-4 cursor-pointer select-none flex items-center gap-2">
                 <span class="text-sm font-semibold text-charcoal">Contract and Documents</span>
                 @if ($contract)
@@ -954,7 +1082,7 @@
             </div>
         </details>
 
-        <details id="notices-section" class="scroll-mt-32 bg-white shadow-sm rounded-lg border border-brand-border open:shadow-md" @if ($activeNotice || $decidingNoticeId || $withdrawingNoticeId || $decidingChangeRequestId || $decidingRenewalId || $activeRenewalRequest) open @endif>
+        <details id="notices-section" wire:toggle="setSectionOpen('notices', $event.target.open)" class="scroll-mt-32 bg-white shadow-sm rounded-lg border border-brand-border open:shadow-md" @if ($openSections['notices'] || $activeNotice || $decidingNoticeId || $withdrawingNoticeId || $decidingChangeRequestId || $decidingRenewalId || $activeRenewalRequest) open @endif>
             <summary class="px-5 py-4 cursor-pointer select-none text-sm font-semibold text-charcoal">Notices and Requests</summary>
 
             <div class="px-5 pb-5 space-y-4">
@@ -1348,4 +1476,44 @@
             </div>
         </details>
     </div>
+
+    @if ($reminderPreview)
+        <div class="fixed inset-0 bg-charcoal/40 flex items-center justify-center z-50" wire:click.self="cancelReminderPreview">
+            <div class="bg-white rounded-lg shadow-lg border border-brand-border p-6 w-full max-w-lg space-y-4">
+                <h3 class="text-sm font-semibold text-charcoal">Review Rent Reminder</h3>
+
+                <div class="text-xs text-brand-slate grid grid-cols-2 gap-1">
+                    <p>Tenant: <span class="font-medium text-charcoal">{{ $tenancy->tenant->name }}</span></p>
+                    <p>Unit: <span class="font-medium text-charcoal">{{ $tenancy->house->block->property->name }}, {{ $tenancy->house->house_number }}</span></p>
+                    <p>Outstanding: <span class="font-medium text-charcoal">KSh {{ number_format($reminderPreview['charge']->amount_expected - $reminderPreview['charge']->amount_paid, 2) }}</span></p>
+                    <p>Due date: <span class="font-medium text-charcoal">{{ $reminderPreview['charge']->due_date->format('j M Y') }}</span></p>
+                    @if ($reminderPreview['charge']->due_date->isPast())
+                        <p>Days overdue: <span class="font-medium text-charcoal">{{ (int) now()->diffInDays($reminderPreview['charge']->due_date, true) }}</span></p>
+                    @endif
+                    <p>Channels: <span class="font-medium text-charcoal">{{ implode(', ', $reminderPreview['template']['channels']) }}</span></p>
+                </div>
+
+                <div>
+                    <p class="text-xs font-semibold text-charcoal mb-1">Message Preview</p>
+                    <p class="text-xs text-brand-slate whitespace-pre-line bg-gray-50 border border-brand-border rounded p-3 max-h-48 overflow-y-auto">{{ $reminderPreview['template']['body'] }}</p>
+                </div>
+
+                @if ($reminderPreview['willUseSms'])
+                    <div class="text-xs text-brand-slate space-y-0.5">
+                        <p>{{ $reminderPreview['segmentInfo']['length'] }} characters · {{ $reminderPreview['segmentInfo']['encoding'] }} · ~{{ $reminderPreview['segmentInfo']['segments'] }} segment(s)</p>
+                        <p>SMS wallet balance: KSh {{ number_format($reminderPreview['walletBalance'], 2) }} · Estimated cost: KSh {{ number_format($reminderPreview['estimatedCost'], 2) }} · Balance after sending: KSh {{ number_format($reminderPreview['expectedRemainingBalance'], 2) }}</p>
+                    </div>
+                @endif
+
+                @if ($reminderPreview['insufficientBalance'])
+                    <p class="text-sm text-danger">Insufficient SMS wallet balance — this will send on the remaining channels ({{ implode(', ', array_diff($reminderPreview['template']['channels'], ['sms'])) ?: 'none' }}) only, never silently dropped without you knowing.</p>
+                @endif
+
+                <div class="flex items-center gap-3">
+                    <x-primary-button wire:click="sendReminder">Confirm &amp; Send</x-primary-button>
+                    <button type="button" wire:click="cancelReminderPreview" class="text-sm text-brand-slate hover:text-charcoal">Cancel</button>
+                </div>
+            </div>
+        </div>
+    @endif
 </div>

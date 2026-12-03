@@ -37,7 +37,12 @@ class LandlordSetting extends Model
 
     public static function forget(int $userId, string $key): void
     {
+        // A bulk where()->delete() never fires Eloquent's 'deleted' event
+        // (only an individual $model->delete() does), so the booted() hook
+        // below never ran for this — the rememberForever() cache in get()
+        // was left stale indefinitely. Busted explicitly here instead.
         static::where('user_id', $userId)->where('key', $key)->delete();
+        Cache::forget("landlord_setting:{$userId}:{$key}");
     }
 
     protected static function booted(): void

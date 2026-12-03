@@ -48,8 +48,8 @@
                     @if ($collection_method === 'platform')
                         <div class="rounded-md bg-warning/10 border border-warning/30 text-charcoal text-xs px-3 py-2.5">
                             Kats Agencies no longer collects or holds rental payments on behalf of landlords. Please choose Manual Tracking
-                            or Direct to My Own M-Pesa below to continue. Any balance already collected for you is still shown under
-                            <a href="{{ route('landlord.payouts.index') }}" wire:navigate class="font-semibold hover:underline">My Payouts</a> and will still be paid out to you.
+                            or Direct to My Own M-Pesa below to continue. If you have a balance from before this change that hasn't been
+                            paid out to you, contact Kats support to arrange it.
                         </div>
                     @endif
 
@@ -78,10 +78,155 @@
 
                         <x-input-error :messages="$errors->get('collection_method')" class="mt-1" />
 
+                        @if ($collection_method === 'manual')
+                            <div class="border-t border-brand-border pt-4 space-y-4">
+                                <div>
+                                    <x-input-label value="Payment Instructions for Tenants" />
+                                    <p class="text-xs text-brand-slate mt-1">
+                                        Tell tenants exactly how to pay you directly — this needs no M-Pesa developer setup of any kind.
+                                        Add as many methods as you like.
+                                    </p>
+                                </div>
+
+                                @if (empty($piMethods) && ! $hasAnyPaymentInstructionsConfigured)
+                                    <div class="rounded-md bg-warning/10 border border-warning/30 text-charcoal text-xs px-3 py-2">
+                                        No payment methods added yet — tenants currently just see a generic message to contact you directly.
+                                        Add at least one below so they know exactly how to pay you.
+                                    </div>
+                                @endif
+
+                                @foreach ($piMethods as $method)
+                                    @php
+                                    $definition = $paymentInstructionMethods[$method];
+                                @endphp
+                                    <div class="rounded-md border border-brand-border overflow-hidden" wire:key="pi-row-{{ $method }}">
+                                        <div class="flex items-center justify-between gap-3 p-3 bg-offwhite">
+                                            <button type="button" wire:click="togglePaymentMethodEdit('{{ $method }}')" class="text-sm font-semibold text-charcoal text-left flex-1">
+                                                {{ $definition['label'] }}
+                                                @if ($piEditing !== $method && filled($pi[$method]['details'][array_key_first($definition['fields'])] ?? ''))
+                                                    <span class="text-xs font-normal text-brand-slate">— {{ $pi[$method]['details'][array_key_first($definition['fields'])] }}</span>
+                                                @endif
+                                            </button>
+                                            <button type="button" wire:click="togglePaymentMethodEdit('{{ $method }}')" class="text-xs text-navy hover:underline shrink-0">
+                                                {{ $piEditing === $method ? 'Collapse' : 'Edit' }}
+                                            </button>
+                                            <button type="button" wire:click="removePaymentMethod('{{ $method }}')" class="text-xs text-danger hover:underline shrink-0">Remove</button>
+                                        </div>
+
+                                        @if ($piEditing === $method)
+                                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3">
+                                                @foreach ($definition['fields'] as $fieldKey => $field)
+                                                    <div>
+                                                        <x-input-label :for="'pi-'.$method.'-'.$fieldKey" :value="$field['label']" />
+                                                        <x-text-input :id="'pi-'.$method.'-'.$fieldKey" type="text" wire:model="pi.{{ $method }}.details.{{ $fieldKey }}" class="mt-1 block w-full text-sm" />
+                                                    </div>
+                                                @endforeach
+                                                <div class="sm:col-span-2">
+                                                    <x-input-label :for="'pi-'.$method.'-extra'" value="Additional Instructions (optional)" />
+                                                    <textarea :id="'pi-'.$method.'-extra'" wire:model="pi.{{ $method }}.additional_instructions" rows="2" class="mt-1 block w-full rounded-md border-brand-border text-sm"></textarea>
+                                                </div>
+                                                <x-input-error :messages="$errors->get('pi.'.$method)" class="sm:col-span-2" />
+                                            </div>
+                                        @endif
+                                    </div>
+                                @endforeach
+
+                                @if (! empty($piAvailableMethods))
+                                    <div>
+                                        <x-input-label value="Add a Payment Method" />
+                                        <select wire:model="piAddMethod" class="mt-1 block w-full rounded-md border-brand-border text-sm">
+                                            <option value="">Select a method to add…</option>
+                                            @foreach ($piAvailableMethods as $value => $label)
+                                                <option value="{{ $value }}">{{ $label }}</option>
+                                            @endforeach
+                                        </select>
+                                    </div>
+                                @endif
+
+                                @if (! empty($paymentInstructionsPreview))
+                                    <div class="rounded-md bg-navy-light/40 border border-navy/10 p-3">
+                                        <p class="text-xs font-semibold text-charcoal mb-2">Preview — what tenants will see:</p>
+                                        @include('partials.payment-instructions-list', ['methods' => $paymentInstructionsPreview])
+                                    </div>
+                                @endif
+                            </div>
+                        @endif
+
                         <x-primary-button type="submit">
                             {{ $collectionMethodConfirmed ? 'Update Collection Method' : 'Confirm Collection Method' }}
                         </x-primary-button>
                     </form>
+
+                    @if ($collection_method === 'manual' && $paymentInstructionProperties->count() > 1)
+                        <div class="border-t border-brand-border pt-4 space-y-3">
+                            <details>
+                                <summary class="cursor-pointer text-xs font-semibold text-charcoal">Advanced: different instructions for a specific property</summary>
+                                <div class="mt-3 space-y-3">
+                                    <p class="text-xs text-brand-slate">
+                                        Only use this if one property needs different payment details than the default above. A property with its
+                                        own override here shows ONLY these instructions to its tenants — never blended with the default.
+                                    </p>
+                                    <div>
+                                        <x-input-label value="Property" />
+                                        <select wire:model.live="piOverridePropertyId" class="mt-1 block w-full rounded-md border-brand-border text-sm">
+                                            <option value="">Select a property…</option>
+                                            @foreach ($paymentInstructionProperties as $property)
+                                                <option value="{{ $property->id }}">{{ $property->name }}</option>
+                                            @endforeach
+                                        </select>
+                                    </div>
+
+                                    @if ($piOverridePropertyId !== '')
+                                        @foreach ($piOverrideMethods as $method)
+                                            @php
+                                    $definition = $paymentInstructionMethods[$method];
+                                @endphp
+                                            <div class="rounded-md border border-brand-border overflow-hidden" wire:key="pi-override-row-{{ $method }}">
+                                                <div class="flex items-center justify-between gap-3 p-3 bg-offwhite">
+                                                    <button type="button" wire:click="togglePiOverrideEdit('{{ $method }}')" class="text-sm font-semibold text-charcoal text-left flex-1">{{ $definition['label'] }}</button>
+                                                    <button type="button" wire:click="togglePiOverrideEdit('{{ $method }}')" class="text-xs text-navy hover:underline shrink-0">{{ $piOverrideEditing === $method ? 'Collapse' : 'Edit' }}</button>
+                                                    <button type="button" wire:click="removePiOverrideMethod('{{ $method }}')" class="text-xs text-danger hover:underline shrink-0">Remove</button>
+                                                </div>
+                                                @if ($piOverrideEditing === $method)
+                                                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3">
+                                                        @foreach ($definition['fields'] as $fieldKey => $field)
+                                                            <div>
+                                                                <x-input-label :for="'pi-override-'.$method.'-'.$fieldKey" :value="$field['label']" />
+                                                                <x-text-input :id="'pi-override-'.$method.'-'.$fieldKey" type="text" wire:model="piOverride.{{ $method }}.details.{{ $fieldKey }}" class="mt-1 block w-full text-sm" />
+                                                            </div>
+                                                        @endforeach
+                                                        <div class="sm:col-span-2">
+                                                            <x-input-label :for="'pi-override-'.$method.'-extra'" value="Additional Instructions (optional)" />
+                                                            <textarea :id="'pi-override-'.$method.'-extra'" wire:model="piOverride.{{ $method }}.additional_instructions" rows="2" class="mt-1 block w-full rounded-md border-brand-border text-sm"></textarea>
+                                                        </div>
+                                                        <x-input-error :messages="$errors->get('piOverride.'.$method)" class="sm:col-span-2" />
+                                                    </div>
+                                                @endif
+                                            </div>
+                                        @endforeach
+
+                                        @if (! empty($piOverrideAvailableMethods))
+                                            <select wire:model="piOverrideAddMethod" class="mt-1 block w-full rounded-md border-brand-border text-sm">
+                                                <option value="">Add a method for this property…</option>
+                                                @foreach ($piOverrideAvailableMethods as $value => $label)
+                                                    <option value="{{ $value }}">{{ $label }}</option>
+                                                @endforeach
+                                            </select>
+                                        @endif
+
+                                        @if (! empty($piOverridePreview))
+                                            <div class="rounded-md bg-navy-light/40 border border-navy/10 p-3">
+                                                <p class="text-xs font-semibold text-charcoal mb-2">Preview for this property's tenants:</p>
+                                                @include('partials.payment-instructions-list', ['methods' => $piOverridePreview])
+                                            </div>
+                                        @endif
+
+                                        <x-primary-button type="button" wire:click="savePiOverride">Save Property Override</x-primary-button>
+                                    @endif
+                                </div>
+                            </details>
+                        </div>
+                    @endif
 
                     @if ($collection_method === 'direct')
                         <div class="border-t border-brand-border pt-4 space-y-4">
@@ -224,33 +369,6 @@
                         </div>
                     @endif
 
-                    @if ($collection_method === 'platform')
-                        <div class="border-t border-brand-border pt-4 space-y-2">
-                            <x-input-label value="Payout Destination for Your Existing Balance" />
-                            <p class="text-xs text-brand-slate">
-                                Kats no longer collects new rent this way, but if anything was already collected on your behalf before this
-                                change, it's still owed to you — see <a href="{{ route('landlord.payouts.index') }}" wire:navigate class="text-teal hover:underline">My Payouts</a>.
-                                This is where that final payout is sent.
-                            </p>
-                            <form wire:submit="savePayout" class="grid grid-cols-2 gap-4">
-                                <div>
-                                    <x-input-label for="payout_shortcode_type" value="Type" />
-                                    <select id="payout_shortcode_type" wire:model="payout_shortcode_type" class="mt-1 block w-full rounded-md border-brand-border">
-                                        <option value="paybill">Paybill</option>
-                                        <option value="till">Till Number</option>
-                                    </select>
-                                </div>
-                                <div>
-                                    <x-input-label for="payout_shortcode" value="Shortcode / Phone" />
-                                    <x-text-input id="payout_shortcode" type="text" wire:model="payout_shortcode" class="mt-1 block w-full" />
-                                    <x-input-error :messages="$errors->get('payout_shortcode')" class="mt-1" />
-                                </div>
-                                <div class="col-span-2">
-                                    <x-primary-button type="submit">Save Payout Destination</x-primary-button>
-                                </div>
-                            </form>
-                        </div>
-                    @endif
                 </div>
             @endif
 

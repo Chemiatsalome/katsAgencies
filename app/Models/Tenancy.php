@@ -116,10 +116,25 @@ class Tenancy extends Model
         return $this->hasOne(Contract::class)->latestOfMany('id');
     }
 
-    /** True once a contract has actually been sent but the tenant hasn't signed it yet — a never-sent draft blocks nothing. */
+    /**
+     * True once a contract has actually been sent but the tenant hasn't
+     * signed it yet — a newly generated/uploaded contract the landlord
+     * hasn't clicked "Send to Tenant" on yet blocks nothing.
+     *
+     * Previously checked `status !== 'draft'`, but 'draft' was never a
+     * status Contract rows actually use (see Contract::$status: generated,
+     * awaiting_signature, signed, declined) — that check was therefore
+     * always true for a freshly generated/uploaded-but-unsent contract,
+     * contradicting this method's own intent above. That's what let the
+     * tenant layout's "Action Required — Review & Sign" banner (and
+     * Tenant\Maintenance\Create's submission block) fire before the
+     * landlord had sent anything, sending the tenant to a Contract page
+     * that correctly has no sign form yet — exactly the "review and sign
+     * process for uploaded contracts" gap reported.
+     */
     public function hasUnsignedContract(): bool
     {
-        return $this->contract && $this->contract->status !== 'draft' && ! $this->contract->isSigned();
+        return (bool) $this->contract?->isAwaitingSignature();
     }
 
     public function notices(): HasMany

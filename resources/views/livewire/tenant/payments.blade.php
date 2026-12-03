@@ -44,11 +44,29 @@
                                                 <p class="text-xs text-danger mt-1 max-w-xs">{{ $payment->dispute_reason ? "\"{$payment->dispute_reason}\"" : 'Your landlord has disputed this payment.' }}</p>
                                             @elseif ($payment->needsLandlordConfirmation())
                                                 <p class="text-xs text-brand-slate mt-1">Awaiting your landlord's confirmation.</p>
+                                                @if ($requestingCorrectionFor !== $payment->id)
+                                                    <button wire:click="startRequestingCorrection({{ $payment->id }})" class="text-xs text-charcoal hover:underline font-medium mt-1">Request Correction</button>
+                                                @endif
                                             @elseif ($payment->confirmed_at)
                                                 <p class="text-xs text-brand-slate mt-1">Confirmed {{ $payment->confirmed_at->format('d M Y') }}</p>
                                             @endif
                                         </td>
                                     </tr>
+                                    @if ($requestingCorrectionFor === $payment->id)
+                                        <tr>
+                                            <td colspan="6" class="px-5 py-3 bg-gray-50 border-t border-b border-brand-border">
+                                                <div class="max-w-md space-y-2">
+                                                    <label class="text-xs font-medium text-brand-slate">What needs correcting?</label>
+                                                    <textarea wire:model="correction_note" rows="2" class="block w-full rounded-md border-brand-border text-sm" placeholder="e.g. I actually paid KSh 5,000, not 500"></textarea>
+                                                    <x-input-error :messages="$errors->get('correction_note')" class="mt-1" />
+                                                    <div class="flex items-center gap-3">
+                                                        <x-primary-button type="button" wire:click="requestCorrection({{ $payment->id }})" wire:loading.attr="disabled" wire:target="requestCorrection({{ $payment->id }})">Notify Landlord</x-primary-button>
+                                                        <x-secondary-button type="button" wire:click="cancelRequestingCorrection">Cancel</x-secondary-button>
+                                                    </div>
+                                                </div>
+                                            </td>
+                                        </tr>
+                                    @endif
                                 @empty
                                     <tr>
                                         <td colspan="6" class="px-5 py-6 text-center text-gray-400">No payments recorded yet.</td>

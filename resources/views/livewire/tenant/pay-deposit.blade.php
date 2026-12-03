@@ -20,7 +20,7 @@
                                         <p class="text-xs text-brand-slate">We've been notified and are looking into this.</p>
                                     @elseif ($u->needsManualVerification())
                                         <p class="text-xs text-warning">Needs verification — please don't pay again for this one.</p>
-                                    @elseif ($u->created_at->lt(now()->subMinutes(10)))
+                                    @elseif ($u->created_at->lt(now()->subMinutes(2)))
                                         <button wire:click="requestCancellation({{ $u->id }})" class="text-xs text-teal hover:underline">Ask us to look into this</button>
                                     @else
                                         <p class="text-xs text-brand-slate">Still waiting to hear back…</p>
@@ -44,7 +44,12 @@
                             </div>
                         @endif
 
-                        @if (! $mpesaAvailable)
+                        @if ($rentalPaymentManagementRestricted)
+                            <div class="rounded-md bg-navy-light border border-navy/20 text-charcoal text-sm px-4 py-3">
+                                Online payments are temporarily unavailable while your landlord resolves their platform subscription.
+                                Please contact your landlord directly for alternative payment arrangements. Your existing payment history and receipts remain accessible.
+                            </div>
+                        @elseif (! $mpesaAvailable)
                             <div class="rounded-md bg-navy-light border border-navy/20 text-charcoal text-sm px-4 py-3">
                                 <p class="font-medium">Your landlord hasn't set up online M-Pesa payment for this property.</p>
                                 <p class="mt-1">
@@ -78,7 +83,9 @@
                             <div x-data x-init="$el.scrollIntoView({behavior: 'smooth', block: 'center'})" class="rounded-md bg-teal/10 border border-teal/30 text-teal px-4 py-2 text-sm">{{ session('status') }}</div>
                         @endif
 
-                        @if (! $showOfflineForm)
+                        @if ($rentalPaymentManagementRestricted)
+                            {{-- Reporting an offline payment is also a restricted action — see openOfflineForm()/submitOfflinePayment()'s own server-side guard. --}}
+                        @elseif (! $showOfflineForm)
                             <button wire:click="openOfflineForm" class="w-full text-center text-sm text-teal hover:underline border-t border-brand-border pt-4">
                                 Already paid another way (bank, cash, landlord's till)? Tell us.
                             </button>
@@ -147,9 +154,11 @@
                                 <div class="mx-auto h-10 w-10 border-4 border-teal border-t-transparent rounded-full animate-spin"></div>
                                 <p class="text-sm font-medium text-charcoal">Check your phone</p>
                                 <p class="text-sm text-brand-slate">Enter your M-Pesa PIN to complete the deposit payment of KSh {{ number_format($transaction->amount, 2) }}.</p>
-                                @if ($transaction->created_at->lt(now()->subMinutes(10)))
+                                @if ($transaction->created_at->lt(now()->subMinutes(2)))
                                     <p class="text-xs text-brand-slate">Taking longer than usual?</p>
                                     <button wire:click="requestCancellation({{ $transaction->id }})" class="text-sm text-teal hover:underline">Ask us to look into this</button>
+                                    <p class="text-xs text-brand-slate">You can safely leave this page — we'll keep waiting for Safaricom and update your dashboard automatically.</p>
+                                    <a href="{{ route('tenant.dashboard') }}" wire:navigate class="inline-block text-sm text-brand-slate hover:underline">Back to Dashboard</a>
                                 @endif
                             @endif
                             @if (session('status'))

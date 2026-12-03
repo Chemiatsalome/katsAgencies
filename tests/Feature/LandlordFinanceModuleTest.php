@@ -41,11 +41,15 @@ class LandlordFinanceModuleTest extends TestCase
             ->call('sendReminder', $tenancy->id)
             ->assertHasNoErrors();
 
-        $this->assertDatabaseHas('app_notifications', [
-            'notifiable_type' => $tenancy->tenant->getMorphClass(),
-            'notifiable_id' => $tenancy->tenant->id,
-            'event_type' => 'rent_reminder',
-        ]);
+        // Event type is now template-specific (e.g. rent_reminder_overdue_{id}_{date}
+        // or rent_reminder_partial_{id}_{date}) rather than one fixed string
+        // — see RentCommunicationService::reminderFor().
+        $this->assertTrue(
+            AppNotification::where('notifiable_type', $tenancy->tenant->getMorphClass())
+                ->where('notifiable_id', $tenancy->tenant->id)
+                ->where('event_type', 'like', 'rent_reminder_%')
+                ->exists()
+        );
     }
 
     public function test_adding_an_arrears_note_appends_to_the_tenant_record(): void

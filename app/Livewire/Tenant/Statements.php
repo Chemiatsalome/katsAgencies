@@ -30,6 +30,15 @@ class Statements extends Component
         // an official-looking receipt document for one would be misleading.
         abort_if($payment->isOpeningBalance(), 404);
 
+        // Phase 5a audit fix (P5-C-02): a receipt is proof the landlord has
+        // actually accepted this payment — generating one for a tenant's own
+        // still-unverified claim, or for a payment the landlord has
+        // disputed, would hand out an official-looking document for money
+        // that was never confirmed received. Same two checks already used
+        // to label these states correctly elsewhere (Tenant\Rent's and
+        // Tenant\Deposit's payment history).
+        abort_if($payment->needsLandlordConfirmation() || $payment->isDisputed(), 404);
+
         $pdf = Pdf::loadView('tenant.receipt', ['payment' => $payment]);
 
         return response()->streamDownload(

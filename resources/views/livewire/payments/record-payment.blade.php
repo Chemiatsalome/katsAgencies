@@ -1,6 +1,13 @@
 <div class="bg-white shadow-sm rounded-lg border border-brand-border p-5">
     <h3 class="text-sm font-semibold text-brand-slate mb-4">Record Rent Payment</h3>
 
+    @if ($restricted)
+        <div class="rounded-md bg-warning/10 border border-warning/30 text-charcoal text-sm px-4 py-3">
+            Your subscription has expired. You can continue accessing your existing records, but recording and confirming new rental payments is temporarily unavailable.
+            Renew your subscription to restore access.
+            <a href="{{ route('landlord.subscription.index') }}" wire:navigate class="font-semibold text-teal hover:underline">Renew your subscription →</a>
+        </div>
+    @else
     <form wire:submit="save" class="space-y-4">
         <p class="text-xs text-brand-slate">
             Applied automatically to whatever's outstanding, oldest month first. Anything left over — or the whole amount, if nothing's currently due — is recorded as advance credit.
@@ -41,4 +48,5 @@
 
         <x-primary-button type="submit">Record Payment</x-primary-button>
     </form>
+    @endif
 </div>

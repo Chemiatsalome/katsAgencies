@@ -42,7 +42,10 @@
                                             <td class="px-5 py-2 text-right text-charcoal">KSh {{ number_format($payment->amount, 2) }}</td>
                                             <td class="px-5 py-2 text-brand-slate">{{ $payment->isOpeningBalance() ? 'Historical balance (not a transaction)' : ucfirst($payment->method) }}</td>
                                             <td class="px-5 py-2 text-right">
-                                                @unless ($payment->isOpeningBalance())
+                                                {{-- Phase 5a audit fix (P5-C-02): a receipt is only ever offered for a
+                                                     payment the landlord has actually confirmed — matches the same
+                                                     server-side guard in Statements::downloadReceipt(). --}}
+                                                @unless ($payment->isOpeningBalance() || $payment->needsLandlordConfirmation() || $payment->isDisputed())
                                                     <button wire:click="downloadReceipt({{ $payment->id }})" class="text-teal hover:underline text-xs font-medium">
                                                         Download Receipt
                                                     </button>

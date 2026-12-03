@@ -6,8 +6,10 @@ use App\Livewire\Actions\Logout;
 use App\Models\LandlordSetting;
 use App\Services\AccountClosureService;
 use App\Services\PaymentGatewayService;
+use App\Services\PaymentInstructionService;
 use App\Services\SmsWalletService;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use Livewire\Attributes\Url;
 use Livewire\Component;
 use Livewire\Attributes\Layout;
@@ -67,6 +69,43 @@ class Index extends Component
 
     public string $renewal_review_cycle_years = '2';
 
+    // --- Manual Payment Tracking's own payment instructions (separate from
+    // Direct Collection's Daraja credentials above — these are plain
+    // destination/instruction text for tenants paying this landlord
+    // directly, outside the app). Primary flow edits only the
+    // landlord-wide default (property_id null) — one method visible/
+    // editable at a time via the dropdown below, never all 5 at once.
+    // Property-specific overrides are a separate, secondary mini-flow
+    // further down (see the piOverride* properties), deliberately NOT the
+    // scope-switcher the old UI used, which is what let a landlord edit
+    // and preview one property/scope while a DIFFERENT, unrelated
+    // override silently kept shadowing it for their actual tenants — the
+    // real cause of the tenant-visibility defect this rebuild fixes.
+
+    /** Method keys currently added to the default-scope form, in display order — presence here IS "enabled." */
+    public array $piMethods = [];
+
+    /** @var array<string, array{details: array<string, string>, additional_instructions: string}> */
+    public array $pi = [];
+
+    /** The "add a payment method" dropdown's pending selection. */
+    public string $piAddMethod = '';
+
+    /** Which already-added method's fields are currently expanded (''= all collapsed to summary rows). */
+    public string $piEditing = '';
+
+    // --- Property-specific overrides (secondary, simple, separate) ---
+    public string $piOverridePropertyId = '';
+
+    public array $piOverrideMethods = [];
+
+    /** @var array<string, array{details: array<string, string>, additional_instructions: string}> */
+    public array $piOverride = [];
+
+    public string $piOverrideAddMethod = '';
+
+    public string $piOverrideEditing = '';
+
     // Account-wide Settings is landlord-only, full stop — there's no
     // delegable permission for it at all (unlike the groups in
     // PermissionSeeder), so a manager is blocked here even if the route
@@ -111,6 +150,259 @@ class Index extends Component
         $this->contract_drawn_by_name = (string) LandlordSetting::get($userId, 'contract_drawn_by_name', '');
 
         $this->renewal_review_cycle_years = (string) LandlordSetting::get($userId, 'renewal_review_cycle_years', '2');
+
+        $this->loadDefaultPaymentInstructions();
+    }
+
+    private function loadDefaultPaymentInstructions(): void
+    {
+        $rows = app(PaymentInstructionService::class)->defaultsFor(Auth::id())->filter(fn ($row) => $row->enabled);
+
+        $this->piMethods = [];
+        $this->pi = [];
+
+        foreach ($rows as $method => $row) {
+            $this->piMethods[] = $method;
+            $this->pi[$method] = [
+                'details' => array_merge(
+                    array_fill_keys(array_keys(PaymentInstructionService::METHODS[$method]['fields']), ''),
+                    $row->details
+                ),
+                'additional_instructions' => $row->additional_instructions ?? '',
+            ];
+        }
+    }
+
+    /** @return array<string, string> methods not yet added, for the "add a method" dropdown. */
+    public function piAvailableMethods(): array
+    {
+        return collect(PaymentInstructionService::METHODS)
+            ->reject(fn ($definition, $method) => in_array($method, $this->piMethods, true))
+            ->map(fn ($definition) => $definition['label'])
+            ->all();
+    }
+
+    public function updatedPiAddMethod(): void
+    {
+        if ($this->piAddMethod === '' || in_array($this->piAddMethod, $this->piMethods, true)) {
+            return;
+        }
+
+        $method = $this->piAddMethod;
+        $this->piMethods[] = $method;
+        $this->pi[$method] = [
+            'details' => array_fill_keys(array_keys(PaymentInstructionService::METHODS[$method]['fields']), ''),
+            'additional_instructions' => '',
+        ];
+        $this->piEditing = $method;
+        $this->piAddMethod = '';
+    }
+
+    public function togglePaymentMethodEdit(string $method): void
+    {
+        $this->piEditing = $this->piEditing === $method ? '' : $method;
+    }
+
+    public function removePaymentMethod(string $method): void
+    {
+        $this->piMethods = array_values(array_diff($this->piMethods, [$method]));
+        unset($this->pi[$method]);
+
+        if ($this->piEditing === $method) {
+            $this->piEditing = '';
+        }
+    }
+
+    /**
+     * Built from the pending in-memory form state for the default scope
+     * ONLY — this is now exactly what resolvedFor($landlordId, null) would
+     * resolve to for any property with no override of its own, so there is
+     * no longer a separate "scope tab" whose preview could silently
+     * disagree with what a given tenant actually sees.
+     *
+     * @return array<int, array{label: string, details: array<string, string>, additional_instructions: ?string}>
+     */
+    private function paymentInstructionsPreview(): array
+    {
+        return $this->buildPreview($this->piMethods, $this->pi);
+    }
+
+    private function overridePreview(): array
+    {
+        return $this->buildPreview($this->piOverrideMethods, $this->piOverride);
+    }
+
+    /** @param  string[]  $methods  @param  array<string, array{details: array<string,string>, additional_instructions: string}>  $data */
+    private function buildPreview(array $methods, array $data): array
+    {
+        $preview = [];
+
+        foreach ($methods as $method) {
+            $definition = PaymentInstructionService::METHODS[$method];
+            $details = [];
+
+            foreach ($definition['fields'] as $key => $field) {
+                $value = $data[$method]['details'][$key] ?? '';
+
+                if ($value !== '') {
+                    $details[$field['label']] = $value;
+                }
+            }
+
+            $preview[] = [
+                'label' => $definition['label'],
+                'details' => $details,
+                'additional_instructions' => $data[$method]['additional_instructions'] ?? null,
+            ];
+        }
+
+        return $preview;
+    }
+
+    // --- Property-specific overrides: secondary, simple, separate mini-flow ---
+
+    public function updatedPiOverridePropertyId(): void
+    {
+        $this->piOverrideMethods = [];
+        $this->piOverride = [];
+        $this->piOverrideEditing = '';
+
+        if ($this->piOverridePropertyId === '') {
+            return;
+        }
+
+        abort_unless(Auth::user()->properties()->whereKey((int) $this->piOverridePropertyId)->exists(), 403);
+
+        $rows = app(PaymentInstructionService::class)->overridesFor(Auth::id(), (int) $this->piOverridePropertyId)
+            ->filter(fn ($row) => $row->enabled);
+
+        foreach ($rows as $method => $row) {
+            $this->piOverrideMethods[] = $method;
+            $this->piOverride[$method] = [
+                'details' => array_merge(
+                    array_fill_keys(array_keys(PaymentInstructionService::METHODS[$method]['fields']), ''),
+                    $row->details
+                ),
+                'additional_instructions' => $row->additional_instructions ?? '',
+            ];
+        }
+    }
+
+    /** @return array<string, string> */
+    public function piOverrideAvailableMethods(): array
+    {
+        return collect(PaymentInstructionService::METHODS)
+            ->reject(fn ($definition, $method) => in_array($method, $this->piOverrideMethods, true))
+            ->map(fn ($definition) => $definition['label'])
+            ->all();
+    }
+
+    public function updatedPiOverrideAddMethod(): void
+    {
+        if ($this->piOverrideAddMethod === '' || in_array($this->piOverrideAddMethod, $this->piOverrideMethods, true)) {
+            return;
+        }
+
+        $method = $this->piOverrideAddMethod;
+        $this->piOverrideMethods[] = $method;
+        $this->piOverride[$method] = [
+            'details' => array_fill_keys(array_keys(PaymentInstructionService::METHODS[$method]['fields']), ''),
+            'additional_instructions' => '',
+        ];
+        $this->piOverrideEditing = $method;
+        $this->piOverrideAddMethod = '';
+    }
+
+    public function togglePiOverrideEdit(string $method): void
+    {
+        $this->piOverrideEditing = $this->piOverrideEditing === $method ? '' : $method;
+    }
+
+    public function removePiOverrideMethod(string $method): void
+    {
+        $this->piOverrideMethods = array_values(array_diff($this->piOverrideMethods, [$method]));
+        unset($this->piOverride[$method]);
+
+        if ($this->piOverrideEditing === $method) {
+            $this->piOverrideEditing = '';
+        }
+    }
+
+    /**
+     * The override mini-flow's own small, separate save — deliberately
+     * NOT folded into the main "Update Collection Method" button below,
+     * per the "keep the property-level UI simple/secondary to the main
+     * flow" instruction. Reconciles this one property's full set of
+     * methods against what's currently in the form (anything previously
+     * saved but no longer listed here is actually disabled, not just
+     * left stale and enabled).
+     */
+    public function savePiOverride(): void
+    {
+        $this->authorizePropertyOverride();
+
+        $propertyId = (int) $this->piOverridePropertyId;
+        $userId = Auth::id();
+        $service = app(PaymentInstructionService::class);
+
+        $errors = $this->validateConfiguredMethods($this->piOverrideMethods, $this->piOverride, 'piOverride');
+
+        if ($errors) {
+            return;
+        }
+
+        DB::transaction(function () use ($service, $userId, $propertyId) {
+            $previouslySaved = $service->overridesFor($userId, $propertyId)->keys();
+
+            foreach ($previouslySaved->diff($this->piOverrideMethods) as $method) {
+                $service->save($this->currentUser(), $userId, $propertyId, $method, [], null, false);
+            }
+
+            foreach ($this->piOverrideMethods as $method) {
+                $service->save(
+                    $this->currentUser(), $userId, $propertyId, $method,
+                    $this->piOverride[$method]['details'], $this->piOverride[$method]['additional_instructions'] ?: null, true
+                );
+            }
+        });
+
+        session()->flash('status', 'Property-specific payment instructions saved.');
+        $this->updatedPiOverridePropertyId();
+    }
+
+    private function authorizePropertyOverride(): void
+    {
+        abort_unless($this->piOverridePropertyId !== '', 404);
+        abort_unless(Auth::user()->properties()->whereKey((int) $this->piOverridePropertyId)->exists(), 403);
+    }
+
+    private function currentUser(): \App\Models\User
+    {
+        return Auth::user();
+    }
+
+    /**
+     * Only validates methods the landlord actually added to the form —
+     * never all 5, matching the item-2 instruction exactly. Returns true
+     * if any error was added.
+     *
+     * @param  string[]  $methods
+     * @param  array<string, array{details: array<string,string>, additional_instructions: string}>  $data
+     */
+    private function validateConfiguredMethods(array $methods, array $data, string $errorPrefix): bool
+    {
+        $hasErrors = false;
+
+        foreach ($methods as $method) {
+            $fieldErrors = app(PaymentInstructionService::class)->validateDetails($method, $data[$method]['details'] ?? []);
+
+            if ($fieldErrors) {
+                $this->addError("{$errorPrefix}.{$method}", implode(' ', $fieldErrors));
+                $hasErrors = true;
+            }
+        }
+
+        return $hasErrors;
     }
 
     /**
@@ -124,6 +416,14 @@ class Index extends Component
      * and is deliberately excluded from the allowed values below so it can
      * never be (re)selected, including through a manipulated request that
      * bypasses the Settings UI, which no longer offers it as an option.
+     *
+     * Manual-payment-instructions correction: this button now also saves
+     * everything currently in the default-scope payment-instructions form
+     * (PaymentInstructionService::save() for each method added, and
+     * disables — never silently leaves stale/enabled — any previously
+     * saved method the landlord removed), in the SAME coordinated
+     * operation, so a tenant sees the result immediately after one click.
+     * Validates only the methods actually added to the form, never all 5.
      */
     public function saveCollectionMethod(): void
     {
@@ -149,13 +449,36 @@ class Index extends Component
             return;
         }
 
-        $gateway->confirmCollectionMethod($userId, $data['collection_method']);
+        if ($data['collection_method'] === 'manual' && $this->validateConfiguredMethods($this->piMethods, $this->pi, 'pi')) {
+            return;
+        }
+
+        DB::transaction(function () use ($userId, $data, $gateway) {
+            $gateway->confirmCollectionMethod($userId, $data['collection_method']);
+
+            if ($data['collection_method'] === 'manual') {
+                $service = app(PaymentInstructionService::class);
+                $previouslySaved = $service->defaultsFor($userId)->keys();
+
+                foreach ($previouslySaved->diff($this->piMethods) as $method) {
+                    $service->save($this->currentUser(), $userId, null, $method, [], null, false);
+                }
+
+                foreach ($this->piMethods as $method) {
+                    $service->save(
+                        $this->currentUser(), $userId, null, $method,
+                        $this->pi[$method]['details'], $this->pi[$method]['additional_instructions'] ?: null, true
+                    );
+                }
+            }
+        });
 
         $this->collection_method = $data['collection_method'];
         $this->collectionMethodConfirmed = true;
         $this->directCollectionStatus = $gateway->directCollectionStatus($userId);
+        $this->loadDefaultPaymentInstructions();
 
-        session()->flash('status', 'Rent collection method saved.');
+        session()->flash('status', 'Rent collection method and payment instructions saved — tenants will see the update immediately.');
     }
 
     public function savePayout(): void
@@ -318,6 +641,13 @@ class Index extends Component
         return view('livewire.settings.index', [
             'smsWalletBalance' => $wallet->balance(Auth::id()),
             'smsWalletRate' => $wallet->rate(),
+            'paymentInstructionMethods' => PaymentInstructionService::METHODS,
+            'paymentInstructionProperties' => Auth::user()->properties()->orderBy('name')->get(),
+            'hasAnyPaymentInstructionsConfigured' => app(PaymentInstructionService::class)->hasAnyConfigured(Auth::id(), null),
+            'paymentInstructionsPreview' => $this->paymentInstructionsPreview(),
+            'piAvailableMethods' => $this->piAvailableMethods(),
+            'piOverrideAvailableMethods' => $this->piOverrideAvailableMethods(),
+            'piOverridePreview' => $this->overridePreview(),
         ]);
     }
 }

@@ -3,6 +3,7 @@
 namespace App\Livewire\Payments;
 
 use App\Models\Tenancy;
+use App\Services\FeatureEntitlementService;
 use App\Services\PaymentAllocationService;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Carbon;
@@ -30,6 +31,20 @@ class RecordPayment extends Component
     }
 
     /**
+     * Revised subscription policy: recording a NEW manual payment is a
+     * restrictable action — never the processing of one that already
+     * happened. Resolved via the tenancy's own landlord, not Auth::user(),
+     * since a manager recording on a landlord's behalf must be gated by
+     * that landlord's entitlement, not anything of their own.
+     */
+    public function isRestricted(): bool
+    {
+        $landlordId = $this->tenancy->house->block->property->landlord_id;
+
+        return app(FeatureEntitlementService::class)->isRestricted('rental_payments.manage', $landlordId);
+    }
+
+    /**
      * Always available, never dependent on an outstanding charge existing —
      * a landlord can record a payment at any time, including a pure advance
      * with nothing currently due. Routed entirely through
@@ -47,6 +62,15 @@ class RecordPayment extends Component
     public function save(): void
     {
         $this->authorize('update', $this->tenancy);
+
+        // Never trust the view alone to have hidden the form — re-checked
+        // here exactly like every other entitlement/suspension gate in
+        // this codebase.
+        if ($this->isRestricted()) {
+            $this->addError('amount', FeatureEntitlementService::LANDLORD_RESTRICTION_MESSAGE);
+
+            return;
+        }
 
         $referenceRule = ['nullable', 'string', 'max:255'];
 
@@ -90,6 +114,8 @@ class RecordPayment extends Component
 
     public function render()
     {
-        return view('livewire.payments.record-payment');
+        return view('livewire.payments.record-payment', [
+            'restricted' => $this->isRestricted(),
+        ]);
     }
 }

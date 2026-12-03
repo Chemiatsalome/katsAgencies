@@ -17,15 +17,19 @@ use App\Models\TenancyRenewalRequest;
 use App\Models\Tenant;
 use App\Services\ContractService;
 use App\Services\DepositService;
+use App\Services\FeatureEntitlementService;
 use App\Services\MpesaService;
 use App\Services\NotificationService;
+use App\Services\RentCommunicationService;
 use App\Services\RentReminderService;
 use App\Services\RentScheduleService;
 use App\Services\TenancyChangeRequestService;
 use App\Services\TenancyNoticeService;
 use App\Services\TenancyRenewalService;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Validation\Rule;
 use InvalidArgumentException;
 use Livewire\Attributes\On;
 use Livewire\Component;
@@ -38,6 +42,41 @@ class Show extends Component
     use WithFileUploads;
 
     public Tenancy $tenancy;
+
+    /**
+     * Whether each collapsible <details> section (rent, deposit, contract,
+     * notices — "details" itself is deliberately excluded, see the task
+     * that introduced this) is open, as real server state rather than
+     * ephemeral browser DOM state. Each section's own <details> tag listens
+     * for the native 'toggle' event (fired on every open/close, by the
+     * user's own click on <summary> or by this property forcing it open)
+     * and reports the new state back here via setSectionOpen() — so once a
+     * landlord opens a section, it survives every subsequent Livewire
+     * render (an inner action, a validation error, a successful save)
+     * exactly like every other $show*Form flag already does, instead of
+     * being reset to closed because the server-rendered HTML never
+     * included the `open` attribute the browser's own click had added.
+     */
+    public array $openSections = ['rent' => false, 'deposit' => false, 'contract' => false, 'notices' => false];
+
+    public function setSectionOpen(string $section, bool $open): void
+    {
+        if (! array_key_exists($section, $this->openSections)) {
+            return;
+        }
+
+        $this->openSections[$section] = $open;
+    }
+
+    /** Whether any collapsible section is currently open — used to decide whether an action's success/error banner should steal scroll focus away from a section the landlord is actively working in. */
+    public function anySectionOpen(): bool
+    {
+        return in_array(true, $this->openSections, true)
+            || $this->showDeductionForm || $this->showRefundForm || $this->voidingDeductionId
+            || $this->showUploadForm
+            || $this->tenancy->activeNotice() || $this->decidingNoticeId || $this->withdrawingNoticeId
+            || $this->decidingChangeRequestId || $this->decidingRenewalId || $this->tenancy->activeRenewalRequest();
+    }
 
     public bool $showMoveOutForm = false;
 
@@ -125,10 +164,32 @@ class Show extends Component
 
     public bool $showWaiverHistory = false;
 
+    /** Manual payment correction — the Payment row currently being edited, or null when the form is closed. */
+    public ?int $editingPaymentId = null;
+
+    public string $edit_amount = '';
+
+    public string $edit_payment_date = '';
+
+    public string $edit_method = '';
+
+    public string $edit_reference_number = '';
+
+    public string $edit_notes = '';
+
+    public string $correction_reason = '';
+
+    /** The Payment row whose correction history is currently expanded, or null when none is. */
+    public ?int $viewingCorrectionHistoryFor = null;
+
     /** True only on the one request right after the tenant was just created — drives the "Tenant added successfully" banner. */
     public bool $justCreated = false;
 
     public ?string $generatedInviteLink = null;
+
+    public ?string $dispatchResult = null;
+
+    public bool $previewingReminder = false;
 
     public ?string $generatedInviteWhatsappUrl = null;
 
@@ -751,6 +812,12 @@ class Show extends Component
         $tenant = $this->tenancy->tenant;
 
         if ($tenant->hasPortalAccess()) {
+            // Template F ("already active") territory — never generate a
+            // redundant new invitation for an account that's already set
+            // up; previously this silently did nothing at all, leaving the
+            // landlord unsure whether their click had any effect.
+            session()->flash('error', "{$tenant->name}'s tenant account is already active — there is no invitation to send. Direct them to the login page if they've forgotten their password.");
+
             return;
         }
 
@@ -761,6 +828,46 @@ class Show extends Component
 
         $this->generatedInviteLink = route('tenant-portal-invite.accept', $tenant->portal_invite_token);
         $this->generatedInviteWhatsappUrl = $this->buildWhatsappUrl($tenant, $this->generatedInviteLink);
+        $this->dispatchResult = null;
+    }
+
+    /**
+     * Same real SMS dispatch as TenantInvitations (Communication
+     * corrections, section 7) — this flow (an existing tenant/tenancy
+     * already on record, just needing portal activation) previously only
+     * ever produced a link + WhatsApp deep-link for the landlord to share
+     * by hand; this is the actual Kats-SMS-via-wallet option alongside it.
+     */
+    public function sendPortalInviteViaSms(): void
+    {
+        $this->authorize('update', $this->tenancy);
+
+        $tenant = $this->tenancy->tenant;
+
+        if (! $this->generatedInviteLink || $tenant->hasPortalAccess()) {
+            return;
+        }
+
+        $this->tenancy->loadMissing('house.block.property');
+        $landlordId = $this->tenancy->house->block->property->landlord_id;
+        $management = $this->tenancy->house->block->property->landlord->managementDisplayName();
+        $propertyName = $this->tenancy->house->block->property->name;
+        $unit = 'Block '.$this->tenancy->house->block->name.' — '.$this->tenancy->house->house_number;
+        $firstName = trim((string) $tenant->name) !== '' ? explode(' ', $tenant->name)[0] : 'there';
+
+        $communication = app(\App\Services\InvitationCommunicationService::class);
+        $body = $communication->firstTimeSmsFor($firstName, $management, $propertyName, $unit, $this->generatedInviteLink, null);
+        $eligibility = $communication->smsEligibilityFor($landlordId, $tenant->phone, $body);
+
+        if (! $eligibility['eligible']) {
+            $this->dispatchResult = 'not_sent:'.$eligibility['reason'];
+
+            return;
+        }
+
+        app(NotificationService::class)->notify($tenant, 'tenant_portal_invite_sms', 'Tenant Portal Invitation', $body, ['sms'], $this->tenancy);
+
+        $this->dispatchResult = 'sent';
     }
 
     public function dismissInviteLink(): void
@@ -806,14 +913,39 @@ class Show extends Component
      * between the two entry points. Targets the oldest outstanding charge
      * on this tenancy, since that's the one actually overdue the longest.
      */
-    public function sendReminder(): void
+    private function oldestOutstandingChargeForReminder(): ?\App\Models\RentCharge
     {
-        $this->authorize('update', $this->tenancy);
-
-        $charge = $this->tenancy->rentCharges()
+        return $this->tenancy->rentCharges()
             ->whereIn('status', ['unpaid', 'partial', 'overdue'])
             ->orderBy('due_date')
             ->first();
+    }
+
+    /** "Send Reminder" is a two-step confirm (Communication corrections, section 12) — this opens the preview; sendReminder() below only fires from that preview's own confirm button. */
+    public function previewReminder(): void
+    {
+        $this->authorize('update', $this->tenancy);
+
+        if (! $this->oldestOutstandingChargeForReminder()) {
+            session()->flash('status', 'No outstanding rent to remind about — this tenant is fully paid up.');
+
+            return;
+        }
+
+        $this->previewingReminder = true;
+    }
+
+    public function cancelReminderPreview(): void
+    {
+        $this->previewingReminder = false;
+    }
+
+    public function sendReminder(): void
+    {
+        $this->authorize('update', $this->tenancy);
+        $this->previewingReminder = false;
+
+        $charge = $this->oldestOutstandingChargeForReminder();
 
         if (! $charge) {
             session()->flash('status', 'No outstanding rent to remind about — this tenant is fully paid up.');
@@ -932,9 +1064,30 @@ class Show extends Component
      * payment: those are already 'confirmed' from the moment they're
      * created and never reach this button at all (see the blade gate).
      */
+    /**
+     * Revised subscription policy: confirming a tenant-reported payment is
+     * the landlord's own restrictable ACTION, never the payment record
+     * itself — a pending report stays exactly where it is, untouched and
+     * still confirmable, the moment entitlement is restored (see
+     * FeatureEntitlementService's docblock and the "preserved pending
+     * reports" test).
+     */
+    private function rentalPaymentManagementRestricted(): bool
+    {
+        $landlordId = $this->tenancy->house->block->property->landlord_id;
+
+        return app(FeatureEntitlementService::class)->isRestricted('rental_payments.manage', $landlordId);
+    }
+
     public function confirmPayment(int $paymentId): void
     {
         $this->authorize('update', $this->tenancy);
+
+        if ($this->rentalPaymentManagementRestricted()) {
+            session()->flash('error', FeatureEntitlementService::LANDLORD_RESTRICTION_MESSAGE);
+
+            return;
+        }
 
         $payment = Payment::where('tenancy_id', $this->tenancy->id)->findOrFail($paymentId);
 
@@ -950,11 +1103,21 @@ class Show extends Component
 
         app(NotificationService::class)->markRelatedRead($payment, Auth::user());
 
+        // Template B/C (Communication corrections, section 6) — same
+        // builder the M-Pesa auto-confirmation path uses, so a tenant sees
+        // identically-structured confirmations regardless of which path
+        // confirmed their payment.
+        $confirmation = $payment->rentCharge
+            ? app(RentCommunicationService::class)->paymentConfirmed(
+                $this->tenancy, (float) $payment->amount, $payment->reference_number, $payment->payment_date ?? now(), $payment->rentCharge
+            )
+            : null;
+
         app(NotificationService::class)->notify(
             $this->tenancy->tenant,
             'payment_confirmed_by_landlord',
-            'Your Payment Was Confirmed',
-            'Your landlord confirmed your KSh '.number_format((float) $payment->amount, 2).' payment — it now reflects in your balance.',
+            $confirmation['subject'] ?? 'Your Payment Was Confirmed',
+            $confirmation['body'] ?? ('Your landlord confirmed your KSh '.number_format((float) $payment->amount, 2).' payment — it now reflects in your balance.'),
             ['in_app', 'email'],
             $payment,
         );
@@ -993,11 +1156,17 @@ class Show extends Component
 
         app(NotificationService::class)->markRelatedRead($payment, Auth::user());
 
+        // Template D — "Payment Could Not Be Verified" (Communication
+        // corrections, section 6): a dispute IS a submitted payment the
+        // landlord has reviewed and could not accept; $reason is already
+        // the landlord's own typed, customer-facing explanation.
+        $unverified = app(RentCommunicationService::class)->paymentUnverified($payment, $reason);
+
         app(NotificationService::class)->notify(
             $this->tenancy->tenant,
             'payment_disputed',
-            'Your Payment Was Disputed',
-            'Your landlord disputed your KSh '.number_format((float) $payment->amount, 2)." payment claim: \"{$reason}\". Please check the details and submit a corrected payment if needed.",
+            $unverified['subject'],
+            $unverified['body'],
             ['in_app', 'email'],
             $payment,
         );
@@ -1005,10 +1174,119 @@ class Show extends Component
         session()->flash('status', 'Payment disputed — the tenant has been notified.');
     }
 
+    /**
+     * Manual payment correction. Opens the inline edit form, pre-filled
+     * with this payment's current values — the landlord sees exactly what
+     * is being changed from, not a blank form.
+     */
+    public function startEditingPayment(int $paymentId): void
+    {
+        $payment = Payment::where('tenancy_id', $this->tenancy->id)->findOrFail($paymentId);
+        $this->authorize('correct', $payment);
+
+        $this->editingPaymentId = $payment->id;
+        $this->edit_amount = (string) $payment->amount;
+        $this->edit_payment_date = $payment->payment_date->format('Y-m-d');
+        $this->edit_method = $payment->method;
+        $this->edit_reference_number = (string) ($payment->reference_number ?? '');
+        $this->edit_notes = (string) ($payment->notes ?? '');
+        $this->correction_reason = '';
+    }
+
+    public function cancelEditingPayment(): void
+    {
+        $this->reset([
+            'editingPaymentId', 'edit_amount', 'edit_payment_date', 'edit_method',
+            'edit_reference_number', 'edit_notes', 'correction_reason',
+        ]);
+    }
+
+    /**
+     * Applies the correction. Recalculation is not hand-rolled here —
+     * PaymentObserver::updated() already recalculates this payment's
+     * rent charge (balance, arrears, advance/overpayment status) the
+     * instant the row saves, the same way confirmPayment()/disputePayment()
+     * above rely on it, because RentCharge::recalculateStatus() re-sums
+     * confirmed payments straight from the database rather than tracking a
+     * running total — there is no separate "undo the old amount, apply the
+     * new one" step to get wrong.
+     */
+    public function updatePayment(): void
+    {
+        $payment = Payment::where('tenancy_id', $this->tenancy->id)->findOrFail($this->editingPaymentId);
+        $this->authorize('correct', $payment);
+
+        $referenceRule = ['nullable', 'string', 'max:255'];
+
+        if ($this->edit_method === 'mpesa' && $this->edit_reference_number !== '') {
+            $referenceRule[] = Rule::unique('payments', 'reference_number')->where('method', 'mpesa')->ignore($payment->id);
+        }
+
+        $this->validate([
+            'edit_amount' => ['required', 'numeric', 'min:0.01'],
+            'edit_payment_date' => ['required', 'date'],
+            'edit_method' => ['required', 'in:mpesa,bank,cash,other'],
+            'edit_reference_number' => $referenceRule,
+            'edit_notes' => ['nullable', 'string'],
+            'correction_reason' => ['required', 'string', 'min:3', 'max:1000'],
+        ], [], ['edit_reference_number' => 'M-Pesa receipt number', 'correction_reason' => 'Correction reason']);
+
+        $wasConfirmed = $payment->status === 'confirmed';
+        $originalAmount = (float) $payment->amount;
+        $newAmount = (float) $this->edit_amount;
+
+        DB::transaction(function () use ($payment, $newAmount) {
+            // Same lock PaymentAllocationService::allocate() takes on this
+            // tenancy — a concurrent payment landing on it (an M-Pesa
+            // callback, a tenant's offline claim) must not read a
+            // half-corrected balance.
+            Tenancy::where('id', $payment->tenancy_id)->lockForUpdate()->first();
+
+            $payment->pendingCorrectionReason = $this->correction_reason;
+            $payment->forceFill([
+                'amount' => $newAmount,
+                'payment_date' => $this->edit_payment_date,
+                'method' => $this->edit_method,
+                'reference_number' => $this->edit_reference_number ?: null,
+                'notes' => $this->edit_notes ?: null,
+            ])->save();
+        });
+
+        if ($wasConfirmed) {
+            app(NotificationService::class)->notify(
+                $this->tenancy->tenant,
+                'payment_corrected',
+                'A Payment Record Was Corrected',
+                'Your landlord corrected a previously recorded payment. The amount on record is now KSh '
+                    .number_format($newAmount, 2).' (previously KSh '.number_format($originalAmount, 2).').',
+                ['in_app', 'email'],
+                $payment,
+            );
+        }
+
+        $this->cancelEditingPayment();
+
+        session()->flash('status', 'Payment corrected.');
+    }
+
+    public function toggleCorrectionHistory(int $paymentId): void
+    {
+        $payment = Payment::where('tenancy_id', $this->tenancy->id)->findOrFail($paymentId);
+        $this->authorize('view', $this->tenancy);
+
+        $this->viewingCorrectionHistoryFor = $this->viewingCorrectionHistoryFor === $payment->id ? null : $payment->id;
+    }
+
     /** The landlord acknowledges a tenant's offline deposit-payment claim actually arrived. Mirrors confirmPayment() above exactly, for the deposit ledger instead of rent. */
     public function confirmDepositPayment(int $depositPaymentId): void
     {
         $this->authorizeDepositFinance();
+
+        if ($this->rentalPaymentManagementRestricted()) {
+            session()->flash('error', FeatureEntitlementService::LANDLORD_RESTRICTION_MESSAGE);
+
+            return;
+        }
 
         $payment = DepositPayment::where('tenancy_id', $this->tenancy->id)->findOrFail($depositPaymentId);
 
@@ -1198,7 +1476,33 @@ class Show extends Component
     {
         $this->tenancy->refresh();
 
+        $reminderPreview = null;
+        if ($this->previewingReminder) {
+            $charge = $this->oldestOutstandingChargeForReminder();
+            $built = $charge ? app(RentCommunicationService::class)->reminderFor($charge) : null;
+
+            if ($built) {
+                $landlordId = $this->tenancy->house->block->property->landlord_id;
+                $wallet = app(\App\Services\SmsWalletService::class);
+                $willUseSms = in_array('sms', $built['channels'], true);
+                $balance = $wallet->balance($landlordId);
+                $cost = $willUseSms ? $wallet->rate() : 0.0;
+
+                $reminderPreview = [
+                    'charge' => $charge,
+                    'template' => $built,
+                    'segmentInfo' => app(\App\Services\MessageSegmentEstimator::class)->describe($built['body']),
+                    'willUseSms' => $willUseSms,
+                    'walletBalance' => $balance,
+                    'estimatedCost' => $cost,
+                    'expectedRemainingBalance' => max(0, $balance - $cost),
+                    'insufficientBalance' => $willUseSms && $balance < $cost,
+                ];
+            }
+        }
+
         return view('livewire.tenancies.show', [
+            'reminderPreview' => $reminderPreview,
             'contract' => $this->tenancy->contract,
             'contractHistory' => $this->tenancy->contracts()->orderByDesc('version')->get(),
             'rentCharges' => $this->tenancy->rentCharges()->orderByDesc('period_year')->orderByDesc('period_month')->get(),
@@ -1212,7 +1516,7 @@ class Show extends Component
             'creditAppliedByChargeId' => $this->tenancy->outstandingChargesWithCredit()
                 ->keyBy(fn (array $row) => $row['charge']->id)
                 ->map(fn (array $row) => $row['credit_applied']),
-            'payments' => $this->tenancy->payments()->latest('payment_date')->latest('id')->get(),
+            'payments' => $this->tenancy->payments()->with('activities.causer')->latest('payment_date')->latest('id')->get(),
             'depositPayments' => $this->tenancy->depositPayments()->with('documents')->latest('payment_date')->get(),
             'depositRefunds' => $this->tenancy->depositRefunds()->latest('refund_date')->get(),
             'depositDeductions' => $this->tenancy->depositDeductions()->with('documents')->latest('deduction_date')->get(),

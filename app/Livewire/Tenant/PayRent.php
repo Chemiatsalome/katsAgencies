@@ -6,11 +6,14 @@ use App\Models\Document;
 use App\Models\MpesaTransaction;
 use App\Models\Payment;
 use App\Models\Tenancy;
+use App\Services\FeatureEntitlementService;
 use App\Services\MpesaInvestigationService;
 use App\Services\MpesaService;
 use App\Services\NotificationService;
 use App\Services\PaymentAllocationService;
 use App\Services\PaymentGatewayService;
+use App\Services\PaymentInstructionService;
+use App\Services\RentCommunicationService;
 use Illuminate\Support\Facades\Auth;
 use InvalidArgumentException;
 use Livewire\Attributes\Layout;
@@ -146,6 +149,16 @@ class PayRent extends Component
             return;
         }
 
+        // Revised subscription policy: a NEW tenant-initiated M-Pesa
+        // payment is restrictable — never the processing of one already
+        // under way (nothing here touches an existing MpesaTransaction).
+        // Never names the landlord's subscription status to the tenant.
+        if (app(FeatureEntitlementService::class)->isRestricted('rental_payments.manage', $tenancy->house->block->property->landlord_id)) {
+            $this->addError('phone', FeatureEntitlementService::TENANT_RESTRICTION_MESSAGE);
+
+            return;
+        }
+
         try {
             $landlordId = $tenancy->house->block->property->landlord_id;
             $gateway = app(PaymentGatewayService::class);
@@ -172,6 +185,7 @@ class PayRent extends Component
                 'amount' => $this->amount,
                 'collection_mode' => $collectionMode,
                 'status' => 'pending',
+                'environment' => $gateway->currentEnvironment(),
             ]);
 
             // Settles into the landlord's own shortcode when they've set up
@@ -272,7 +286,7 @@ class PayRent extends Component
             return;
         }
 
-        if ($transaction->created_at->gt(now()->subMinutes(10))) {
+        if ($transaction->created_at->gt(now()->subMinutes(2))) {
             $this->addError('phone', 'This attempt may still complete — please wait a little longer before requesting help.');
 
             return;
@@ -297,6 +311,13 @@ class PayRent extends Component
         // STK push is — PaymentGatewayService's own guard only ever sees
         // the online path, so this one needs its own.
         if ($tenant->currentTenancyLandlordIsSuspended()) {
+            return;
+        }
+
+        // Revised subscription policy: submitting a NEW offline-payment
+        // report is restrictable exactly like an online STK push — never
+        // the processing of one already submitted.
+        if (app(FeatureEntitlementService::class)->isRestricted('rental_payments.manage', $tenancy->house->block->property->landlord_id)) {
             return;
         }
 
@@ -346,6 +367,12 @@ class PayRent extends Component
         // toggle alone is never enforcement on its own.
         if ($tenant->currentTenancyLandlordIsSuspended()) {
             $this->addError('offline_amount', "This isn't available right now because your landlord's Kats Agencies account is suspended. Your tenancy and rent obligations are unaffected — please contact your landlord directly about how to pay while this platform restriction is in place.");
+
+            return;
+        }
+
+        if (app(FeatureEntitlementService::class)->isRestricted('rental_payments.manage', $tenancy->house->block->property->landlord_id)) {
+            $this->addError('offline_amount', FeatureEntitlementService::TENANT_RESTRICTION_MESSAGE);
 
             return;
         }
@@ -406,6 +433,23 @@ class PayRent extends Component
             $firstPayment,
         );
 
+        // The tenant only ever saw a transient flash message for their own
+        // submission before this — never a notification they could refer
+        // back to (email/SMS/in-app history). Template 6A — "submitted,
+        // awaiting verification" (Communication corrections, section 6).
+        if ($firstPayment) {
+            $confirmation = app(RentCommunicationService::class)->paymentSubmitted($firstPayment, (float) $data['offline_amount']);
+
+            app(NotificationService::class)->notify(
+                $tenant,
+                'rent_payment_submitted',
+                $confirmation['subject'],
+                $confirmation['body'],
+                ['in_app', 'email'],
+                $firstPayment,
+            );
+        }
+
         $this->cancelOfflineForm();
         session()->flash('status', 'Payment submitted — your landlord will confirm it shortly. It will reflect in your balance once confirmed.');
     }
@@ -424,6 +468,22 @@ class PayRent extends Component
         $unresolvedTransactions = $tenancy ? $this->unresolvedTransactionsQuery($tenancy)->oldest()->get() : collect();
 
         $landlordId = $tenancy?->house?->block?->property?->landlord_id;
+        $propertyId = $tenancy?->house?->block?->property_id;
+
+        // Only a genuine, deliberate Manual Payment Tracking choice gets
+        // the tenant-facing instructions panel below — a landlord whose
+        // Direct setup is simply broken, suspended, or still on the
+        // discontinued legacy 'platform' value is a different situation
+        // (the existing generic "contact your landlord" message already
+        // covers that) and must never be shown manual-tracking
+        // instructions they never configured.
+        $isManualTracking = $landlordId && app(PaymentGatewayService::class)->collectionMethod($landlordId) === 'manual';
+
+        $paymentInstructions = $isManualTracking
+            ? app(PaymentInstructionService::class)->presentationFor(
+                app(PaymentInstructionService::class)->resolvedFor($landlordId, $propertyId)
+            )
+            : [];
 
         return view('livewire.tenant.pay-rent', [
             'transaction' => $transaction,
@@ -434,7 +494,12 @@ class PayRent extends Component
             // full must never read as "nothing else is owed" when the
             // deposit itself is still short.
             'depositOutstanding' => $tenancy?->depositOutstanding() ?? 0,
-            'mpesaAvailable' => $landlordId ? (bool) app(PaymentGatewayService::class)->collectionModeFor($landlordId) : false,
+            'mpesaAvailable' => $landlordId
+                && app(PaymentGatewayService::class)->collectionModeFor($landlordId)
+                && ! app(FeatureEntitlementService::class)->isRestricted('rental_payments.manage', $landlordId),
+            'rentalPaymentManagementRestricted' => $landlordId ? app(FeatureEntitlementService::class)->isRestricted('rental_payments.manage', $landlordId) : false,
+            'isManualTracking' => $isManualTracking,
+            'paymentInstructions' => $paymentInstructions,
         ]);
     }
 }

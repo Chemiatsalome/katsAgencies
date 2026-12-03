@@ -6,6 +6,7 @@ use App\Models\Document;
 use App\Models\MpesaTransaction;
 use App\Models\Tenancy;
 use App\Services\DepositService;
+use App\Services\FeatureEntitlementService;
 use App\Services\MpesaInvestigationService;
 use App\Services\MpesaService;
 use App\Services\NotificationService;
@@ -106,6 +107,13 @@ class PayDeposit extends Component
             return;
         }
 
+        // Revised subscription policy: see PayRent::pay()'s identical check.
+        if (app(FeatureEntitlementService::class)->isRestricted('rental_payments.manage', $tenancy->house->block->property->landlord_id)) {
+            $this->addError('phone', FeatureEntitlementService::TENANT_RESTRICTION_MESSAGE);
+
+            return;
+        }
+
         try {
             $landlordId = $tenancy->house->block->property->landlord_id;
             $gateway = app(PaymentGatewayService::class);
@@ -126,6 +134,7 @@ class PayDeposit extends Component
                 'purpose' => 'deposit',
                 'collection_mode' => $collectionMode,
                 'status' => 'pending',
+                'environment' => $gateway->currentEnvironment(),
             ]);
 
             $response = $gateway->initiateStkPush(
@@ -206,7 +215,7 @@ class PayDeposit extends Component
             return;
         }
 
-        if ($transaction->created_at->gt(now()->subMinutes(10))) {
+        if ($transaction->created_at->gt(now()->subMinutes(2))) {
             $this->addError('phone', 'This attempt may still complete — please wait a little longer before requesting help.');
 
             return;
@@ -228,6 +237,10 @@ class PayDeposit extends Component
 
         // Final account-lifecycle phase: see PayRent::openOfflineForm()'s identical check.
         if ($tenant->currentTenancyLandlordIsSuspended()) {
+            return;
+        }
+
+        if (app(FeatureEntitlementService::class)->isRestricted('rental_payments.manage', $tenancy->house->block->property->landlord_id)) {
             return;
         }
 
@@ -274,6 +287,12 @@ class PayDeposit extends Component
         // Final account-lifecycle phase: see PayRent::submitOfflinePayment()'s identical check.
         if ($tenant->currentTenancyLandlordIsSuspended()) {
             $this->addError('offline_amount', "This isn't available right now because your landlord's Kats Agencies account is suspended. Your tenancy and deposit obligations are unaffected — please contact your landlord directly about how to pay while this platform restriction is in place.");
+
+            return;
+        }
+
+        if (app(FeatureEntitlementService::class)->isRestricted('rental_payments.manage', $tenancy->house->block->property->landlord_id)) {
+            $this->addError('offline_amount', FeatureEntitlementService::TENANT_RESTRICTION_MESSAGE);
 
             return;
         }
@@ -343,7 +362,10 @@ class PayDeposit extends Component
             'transaction' => $transaction,
             'unresolvedTransactions' => $unresolvedTransactions,
             'outstanding' => $tenancy?->depositOutstanding() ?? 0,
-            'mpesaAvailable' => $landlordId ? (bool) app(PaymentGatewayService::class)->collectionModeFor($landlordId) : false,
+            'mpesaAvailable' => $landlordId
+                && app(PaymentGatewayService::class)->collectionModeFor($landlordId)
+                && ! app(FeatureEntitlementService::class)->isRestricted('rental_payments.manage', $landlordId),
+            'rentalPaymentManagementRestricted' => $landlordId ? app(FeatureEntitlementService::class)->isRestricted('rental_payments.manage', $landlordId) : false,
         ]);
     }
 }
