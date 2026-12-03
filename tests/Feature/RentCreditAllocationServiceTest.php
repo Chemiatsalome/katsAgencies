@@ -34,6 +34,34 @@ class RentCreditAllocationServiceTest extends TestCase
         $this->service = app(RentCreditAllocationService::class);
     }
 
+    /**
+     * A calendar-month offset from today, immune to two separate
+     * date-boundary bugs that made this whole file fail every December 1st
+     * and 2nd (and would have resurfaced on other days depending on month
+     * length):
+     *   1. subMonths(N) (the overflowing variant) rolls a day that doesn't
+     *      exist in the target month into the FOLLOWING month instead of
+     *      clamping (e.g. 31 Mar minus 1 month overflows Feb 28/29 and
+     *      lands back on 3 Mar) — NoOverflow clamps instead, so the
+     *      (period_year, period_month) this resolves to is always exactly
+     *      N months back, on every day of every year.
+     *   2. Every test here used to pair a source charge's period (always
+     *      whole months back) with the target charge's period expressed as
+     *      now()->subDays(2) — a DAY offset, not a MONTH offset. Those are
+     *      only reliably different calendar months when "today" isn't near
+     *      a month boundary; on the 1st/2nd of any month, subDays(2)
+     *      quietly lands in the SAME month as a 1-month-back source,
+     *      violating rent_charges' (tenancy_id, period_year, period_month)
+     *      unique constraint. Expressing every period here in whole months
+     *      (via this one helper) removes day-of-month arithmetic from the
+     *      picture entirely, so periods can only collide if two calls
+     *      genuinely ask for the same N.
+     */
+    private function monthsAgo(int $months): \Illuminate\Support\Carbon
+    {
+        return now()->subMonthsNoOverflow($months);
+    }
+
     private function createTenancyFor(User $landlord, float $monthlyRent = 20000): Tenancy
     {
         $property = $landlord->properties()->firstOrFail();
@@ -47,7 +75,11 @@ class RentCreditAllocationServiceTest extends TestCase
 
         return app(TenancyProvisioningService::class)->createTenancyForExistingTenant($tenant, [
             'house_id' => $house->id,
-            'move_in_date' => now()->subMonths(3)->format('Y-m-d'),
+            // Comfortably predates the oldest charge period any test here
+            // creates (currently 4 months back) — this only needs to be
+            // "early enough", never exact, since no test asserts anything
+            // about the move-in date itself.
+            'move_in_date' => $this->monthsAgo(6)->format('Y-m-d'),
             'monthly_rent' => $monthlyRent,
             'deposit_required' => $house->deposit_amount,
             'rent_due_day' => 1,
@@ -107,7 +139,7 @@ class RentCreditAllocationServiceTest extends TestCase
         $landlord = User::role('landlord')->firstOrFail();
         $tenancy = $this->createTenancyFor($landlord);
 
-        $charge = $this->chargeWithPayments($tenancy, now()->subMonth(), 20000, [28000]);
+        $charge = $this->chargeWithPayments($tenancy, $this->monthsAgo(1), 20000, [28000]);
 
         $this->assertEquals('exact', $this->service->attributionBasisFor($charge));
         $this->assertCount(1, $this->service->fifoSlices($charge));
@@ -123,7 +155,7 @@ class RentCreditAllocationServiceTest extends TestCase
         // (surplus 3,000, entirely P2's slice). P3 = 4,000 on the same
         // already-'advance' charge (surplus now 7,000: P2's 3,000 + P3's
         // 4,000) — two contributing payments.
-        $charge = $this->chargeWithPayments($tenancy, now()->subMonth(), 20000, [20000, 3000, 4000]);
+        $charge = $this->chargeWithPayments($tenancy, $this->monthsAgo(1), 20000, [20000, 3000, 4000]);
 
         $slices = $this->service->fifoSlices($charge);
         $this->assertCount(2, $slices);
@@ -140,9 +172,9 @@ class RentCreditAllocationServiceTest extends TestCase
         $landlord = User::role('landlord')->firstOrFail();
         $tenancy = $this->createTenancyFor($landlord);
 
-        $source = $this->chargeWithPayments($tenancy, now()->subMonth(), 20000, [28000]);
+        $source = $this->chargeWithPayments($tenancy, $this->monthsAgo(2), 20000, [28000]);
         $this->assertEquals('advance', $source->status);
-        $target = $this->outstandingCharge($tenancy, now()->subDays(2), 20000);
+        $target = $this->outstandingCharge($tenancy, $this->monthsAgo(1), 20000);
 
         $created = $this->service->applyCreditToCharge($target);
 
@@ -159,8 +191,8 @@ class RentCreditAllocationServiceTest extends TestCase
         $landlord = User::role('landlord')->firstOrFail();
         $tenancy = $this->createTenancyFor($landlord);
 
-        $source = $this->chargeWithPayments($tenancy, now()->subMonth(), 20000, [45000]);
-        $target = $this->outstandingCharge($tenancy, now()->subDays(2), 20000);
+        $source = $this->chargeWithPayments($tenancy, $this->monthsAgo(2), 20000, [45000]);
+        $target = $this->outstandingCharge($tenancy, $this->monthsAgo(1), 20000);
 
         $created = $this->service->applyCreditToCharge($target);
 
@@ -179,8 +211,8 @@ class RentCreditAllocationServiceTest extends TestCase
         $landlord = User::role('landlord')->firstOrFail();
         $tenancy = $this->createTenancyFor($landlord);
 
-        $this->chargeWithPayments($tenancy, now()->subMonth(), 20000, [28000]);
-        $target = $this->outstandingCharge($tenancy, now()->subDays(2), 20000);
+        $this->chargeWithPayments($tenancy, $this->monthsAgo(2), 20000, [28000]);
+        $target = $this->outstandingCharge($tenancy, $this->monthsAgo(1), 20000);
 
         $first = $this->service->applyCreditToCharge($target);
         $second = $this->service->applyCreditToCharge($target);
@@ -195,9 +227,9 @@ class RentCreditAllocationServiceTest extends TestCase
         $landlord = User::role('landlord')->firstOrFail();
         $tenancy = $this->createTenancyFor($landlord);
 
-        $older = $this->chargeWithPayments($tenancy, now()->subMonths(3), 20000, [25000]); // 5,000 surplus
-        $newer = $this->chargeWithPayments($tenancy, now()->subMonths(2), 20000, [26000]); // 6,000 surplus
-        $target = $this->outstandingCharge($tenancy, now()->subDays(2), 20000);
+        $older = $this->chargeWithPayments($tenancy, $this->monthsAgo(4), 20000, [25000]); // 5,000 surplus
+        $newer = $this->chargeWithPayments($tenancy, $this->monthsAgo(3), 20000, [26000]); // 6,000 surplus
+        $target = $this->outstandingCharge($tenancy, $this->monthsAgo(1), 20000);
         Payment::create([
             'tenancy_id' => $tenancy->id, 'rent_charge_id' => $target->id,
             'amount' => 10000, 'payment_date' => now(), 'method' => 'mpesa',
@@ -222,11 +254,11 @@ class RentCreditAllocationServiceTest extends TestCase
         $tenancy = $this->createTenancyFor($landlord);
 
         // C: P1=15,000, P2=10,000, P3=3,000 → surplus 8,000 (P2 slice 5,000, P3 slice 3,000).
-        $charge = $this->chargeWithPayments($tenancy, now()->subMonths(2), 20000, [15000, 10000, 3000]);
+        $charge = $this->chargeWithPayments($tenancy, $this->monthsAgo(3), 20000, [15000, 10000, 3000]);
         $p2 = $charge->payments()->where('amount', 10000)->first();
         $p3 = $charge->payments()->where('amount', 3000)->first();
 
-        $target = $this->outstandingCharge($tenancy, now()->subDays(2), 20000);
+        $target = $this->outstandingCharge($tenancy, $this->monthsAgo(1), 20000);
 
         $rowA = RentCreditAllocation::create([
             'allocation_group_id' => 'G-test-1', 'tenancy_id' => $tenancy->id,
@@ -259,11 +291,11 @@ class RentCreditAllocationServiceTest extends TestCase
         // Same as above but P3=10,000 instead of 3,000: removing P2 leaves
         // confirmed total 25,000 (still above expected 20,000) — P3's new
         // slice is 5,000, still >= Row B's attributed 1,000.
-        $charge = $this->chargeWithPayments($tenancy, now()->subMonths(2), 20000, [15000, 10000, 10000]);
+        $charge = $this->chargeWithPayments($tenancy, $this->monthsAgo(3), 20000, [15000, 10000, 10000]);
         $p2 = $charge->payments()->where('amount', 10000)->orderBy('id')->first();
         $p3 = $charge->payments()->where('amount', 10000)->orderBy('id', 'desc')->first();
 
-        $target = $this->outstandingCharge($tenancy, now()->subDays(2), 20000);
+        $target = $this->outstandingCharge($tenancy, $this->monthsAgo(1), 20000);
 
         RentCreditAllocation::create([
             'allocation_group_id' => 'G-test-2', 'tenancy_id' => $tenancy->id,
@@ -292,8 +324,8 @@ class RentCreditAllocationServiceTest extends TestCase
         $landlord = User::role('landlord')->firstOrFail();
         $tenancy = $this->createTenancyFor($landlord);
 
-        $source = $this->chargeWithPayments($tenancy, now()->subMonth(), 20000, [45000]);
-        $target = $this->outstandingCharge($tenancy, now()->subDays(2), 20000);
+        $source = $this->chargeWithPayments($tenancy, $this->monthsAgo(2), 20000, [45000]);
+        $target = $this->outstandingCharge($tenancy, $this->monthsAgo(1), 20000);
         $this->service->applyCreditToCharge($target);
         $this->assertEqualsWithDelta(20000.0, (float) RentCreditAllocation::where('target_rent_charge_id', $target->id)->active()->sum('amount'), 0.01);
 
@@ -321,8 +353,8 @@ class RentCreditAllocationServiceTest extends TestCase
         $landlord = User::role('landlord')->firstOrFail();
         $tenancy = $this->createTenancyFor($landlord);
 
-        $this->chargeWithPayments($tenancy, now()->subMonth(), 20000, [28000]);
-        $target = $this->outstandingCharge($tenancy, now()->subDays(2), 20000);
+        $this->chargeWithPayments($tenancy, $this->monthsAgo(2), 20000, [28000]);
+        $target = $this->outstandingCharge($tenancy, $this->monthsAgo(1), 20000);
         $allocation = $this->service->applyCreditToCharge($target)->first();
 
         $first = $this->service->reverse($allocation, 'test reversal');
@@ -338,10 +370,10 @@ class RentCreditAllocationServiceTest extends TestCase
         $landlord = User::role('landlord')->firstOrFail();
         $tenancy = $this->createTenancyFor($landlord);
 
-        $source = $this->chargeWithPayments($tenancy, now()->subMonths(2), 20000, [15000, 10000, 3000]);
+        $source = $this->chargeWithPayments($tenancy, $this->monthsAgo(3), 20000, [15000, 10000, 3000]);
         $p2 = $source->payments()->where('amount', 10000)->first();
         $p3 = $source->payments()->where('amount', 3000)->first();
-        $target = $this->outstandingCharge($tenancy, now()->subDays(2), 20000);
+        $target = $this->outstandingCharge($tenancy, $this->monthsAgo(1), 20000);
 
         $rowA = RentCreditAllocation::create([
             'allocation_group_id' => 'G-partial', 'tenancy_id' => $tenancy->id,
@@ -369,8 +401,8 @@ class RentCreditAllocationServiceTest extends TestCase
         $landlord = User::role('landlord')->firstOrFail();
         $tenancy = $this->createTenancyFor($landlord);
 
-        $this->chargeWithPayments($tenancy, now()->subMonth(), 20000, [28000]);
-        $target = $this->outstandingCharge($tenancy, now()->subDays(2), 20000);
+        $this->chargeWithPayments($tenancy, $this->monthsAgo(2), 20000, [28000]);
+        $target = $this->outstandingCharge($tenancy, $this->monthsAgo(1), 20000);
         $this->service->applyCreditToCharge($target);
 
         $this->assertEmpty($this->service->auditOverspentSources());
@@ -385,8 +417,8 @@ class RentCreditAllocationServiceTest extends TestCase
         $landlord = User::role('landlord')->firstOrFail();
         $tenancy = $this->createTenancyFor($landlord);
 
-        $this->chargeWithPayments($tenancy, now()->subMonth(), 20000, [28000]);
-        $target = $this->outstandingCharge($tenancy, now()->subDays(2), 20000);
+        $this->chargeWithPayments($tenancy, $this->monthsAgo(2), 20000, [28000]);
+        $target = $this->outstandingCharge($tenancy, $this->monthsAgo(1), 20000);
 
         $eligible = $this->service->chargesEligibleForMissingAllocation();
 
@@ -399,8 +431,8 @@ class RentCreditAllocationServiceTest extends TestCase
         $landlord = User::role('landlord')->firstOrFail();
         $tenancy = $this->createTenancyFor($landlord);
 
-        $source = $this->chargeWithPayments($tenancy, now()->subMonth(), 20000, [28000]); // surplus 8,000
-        $target = $this->outstandingCharge($tenancy, now()->subDays(2), 20000);
+        $source = $this->chargeWithPayments($tenancy, $this->monthsAgo(2), 20000, [28000]); // surplus 8,000
+        $target = $this->outstandingCharge($tenancy, $this->monthsAgo(1), 20000);
         $payment = $source->payments()->first();
 
         // Manufacture a violation by writing directly, bypassing the service's own cap.
