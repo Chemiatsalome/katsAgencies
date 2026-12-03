@@ -2,11 +2,14 @@
 
 namespace App\Services;
 
+use App\Exceptions\PropertyDeactivatedException;
 use App\Models\DepositPayment;
+use App\Models\House;
 use App\Models\Tenancy;
 use App\Models\Tenant;
 use App\Models\User;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 
 /**
@@ -56,28 +59,52 @@ class TenancyProvisioningService
 
     private function createTenancy(Tenant $tenant, array $data): Tenancy
     {
-        $tenancy = Tenancy::create([
-            'tenant_id' => $tenant->id,
-            'house_id' => $data['house_id'],
-            'move_in_date' => $data['move_in_date'],
-            'lease_end_date' => $data['lease_end_date'] ?? null,
-            'notice_period_days' => $data['notice_period_days'] ?? null,
-            'monthly_rent' => $data['monthly_rent'],
-            'deposit_required' => $data['deposit_required'] ?? 0,
-            'rent_due_day' => $data['rent_due_day'],
-            'status' => $data['status'] ?? 'active',
-        ]);
+        $house = House::with('block.property')->findOrFail($data['house_id']);
+        $property = $house->block->property;
+        $landlordId = $property->landlord_id;
 
-        if (! empty($data['initial_deposit_paid']) && (float) $data['initial_deposit_paid'] > 0) {
-            DepositPayment::create([
-                'tenancy_id' => $tenancy->id,
-                'amount' => $data['initial_deposit_paid'],
-                'payment_date' => $data['move_in_date'],
-                'method' => $data['deposit_method'] ?? 'cash',
-                'recorded_by' => $data['recorded_by'] ?? Auth::id(),
-            ]);
+        // A deactivated property is excluded from active-capacity counting
+        // — starting a new tenancy on one of its units would let a landlord
+        // keep renting it out "for free" against their portfolio limit.
+        if ($property->status !== 'active') {
+            throw new PropertyDeactivatedException();
         }
 
-        return $tenancy;
+        return DB::transaction(function () use ($tenant, $data, $landlordId) {
+            // Only a NEW occupying tenancy consumes tenancy capacity — the
+            // same lock order (User before any other row) and atomic
+            // check-and-write pattern as every other capacity-affecting
+            // write. A tenancy created with a non-occupying status (e.g.
+            // 'pending') doesn't yet count — see
+            // LandlordCapacityService::usage()'s Tenancy::OCCUPYING_STATUSES
+            // filter — but checking against +1 here is always safe/
+            // conservative for whichever status is actually being created.
+            User::where('id', $landlordId)->lockForUpdate()->first();
+            app(LandlordCapacityService::class)->assertCanAddTenancy($landlordId);
+
+            $tenancy = Tenancy::create([
+                'tenant_id' => $tenant->id,
+                'house_id' => $data['house_id'],
+                'move_in_date' => $data['move_in_date'],
+                'lease_end_date' => $data['lease_end_date'] ?? null,
+                'notice_period_days' => $data['notice_period_days'] ?? null,
+                'monthly_rent' => $data['monthly_rent'],
+                'deposit_required' => $data['deposit_required'] ?? 0,
+                'rent_due_day' => $data['rent_due_day'],
+                'status' => $data['status'] ?? 'active',
+            ]);
+
+            if (! empty($data['initial_deposit_paid']) && (float) $data['initial_deposit_paid'] > 0) {
+                DepositPayment::create([
+                    'tenancy_id' => $tenancy->id,
+                    'amount' => $data['initial_deposit_paid'],
+                    'payment_date' => $data['move_in_date'],
+                    'method' => $data['deposit_method'] ?? 'cash',
+                    'recorded_by' => $data['recorded_by'] ?? Auth::id(),
+                ]);
+            }
+
+            return $tenancy;
+        });
     }
 }

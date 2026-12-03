@@ -2,6 +2,8 @@
 
 namespace App\Livewire\Applications;
 
+use App\Exceptions\CapacityExceededException;
+use App\Exceptions\PropertyDeactivatedException;
 use App\Models\Application;
 use App\Models\House;
 use App\Models\Tenant;
@@ -102,13 +104,19 @@ class Show extends Component
                 'email' => $this->application->applicant_email,
             ]);
 
-        $tenancy = app(TenancyProvisioningService::class)->createTenancyForExistingTenant($tenant, [
-            'house_id' => $house->id,
-            'move_in_date' => $this->move_in_date,
-            'monthly_rent' => $this->monthly_rent,
-            'deposit_required' => $this->deposit_required,
-            'rent_due_day' => $tenant->payment_due_day,
-        ]);
+        try {
+            $tenancy = app(TenancyProvisioningService::class)->createTenancyForExistingTenant($tenant, [
+                'house_id' => $house->id,
+                'move_in_date' => $this->move_in_date,
+                'monthly_rent' => $this->monthly_rent,
+                'deposit_required' => $this->deposit_required,
+                'rent_due_day' => $tenant->payment_due_day,
+            ]);
+        } catch (CapacityExceededException|PropertyDeactivatedException $e) {
+            $this->addError('house_id', $e->getMessage());
+
+            return;
+        }
 
         $this->application->update([
             'status' => 'approved',

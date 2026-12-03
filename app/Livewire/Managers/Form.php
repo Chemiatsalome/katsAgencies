@@ -2,11 +2,14 @@
 
 namespace App\Livewire\Managers;
 
+use App\Exceptions\CapacityExceededException;
 use App\Models\Manager;
 use App\Models\Property;
 use App\Models\User;
+use App\Services\LandlordCapacityService;
 use Database\Seeders\PermissionSeeder;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Livewire\Attributes\Layout;
 use Livewire\Component;
@@ -158,16 +161,39 @@ class Form extends Component
             return;
         }
 
-        $this->manager = Manager::create($data + [
-            'landlord_id' => Auth::id(),
-            'status' => 'invited',
-            'token' => Manager::generateToken(),
-            'expires_at' => now()->addDays(7),
-            'invited_at' => now(),
-        ]);
+        // Lock the landlord's own User row (fixed order: User before any
+        // other row) before checking team-seat capacity, so a concurrent
+        // invitation, downgrade, or exemption revocation can never race
+        // this one into an over-capacity state. The capacity check is
+        // correct ONLY here, at creation — a genuinely new row is about to
+        // be inserted and current usage does not yet include it (contrast
+        // ManagerInvitations/Accept.php::register(), where accepting an
+        // already-reserved invitation must NOT re-check capacity, since
+        // invited+active share one counting bucket and the row is already
+        // counted).
+        try {
+            $this->manager = DB::transaction(function () use ($data) {
+                User::where('id', Auth::id())->lockForUpdate()->first();
+                app(LandlordCapacityService::class)->assertCanAddManager(Auth::id());
 
-        if (! $this->all_properties) {
-            $this->manager->properties()->attach($this->property_ids);
+                $manager = Manager::create($data + [
+                    'landlord_id' => Auth::id(),
+                    'status' => 'invited',
+                    'token' => Manager::generateToken(),
+                    'expires_at' => now()->addDays(7),
+                    'invited_at' => now(),
+                ]);
+
+                if (! $this->all_properties) {
+                    $manager->properties()->attach($this->property_ids);
+                }
+
+                return $manager;
+            });
+        } catch (CapacityExceededException $e) {
+            $this->addError('property_ids', $e->getMessage());
+
+            return;
         }
 
         $this->step = 3;

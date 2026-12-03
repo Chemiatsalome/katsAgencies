@@ -3,22 +3,49 @@
 namespace App\Livewire\Landlord\Subscription;
 
 use App\Models\MpesaTransaction;
+use App\Models\PlanTier;
 use App\Models\SubscriptionPayment;
 use App\Models\SubscriptionPlan;
+use App\Services\CreditLedgerService;
+use App\Services\FeatureEntitlementService;
+use App\Services\LandlordCapacityService;
 use App\Services\SubscriptionPaymentService;
 use App\Services\SubscriptionService;
+use App\Support\Money;
 use Barryvdh\DomPDF\Facade\Pdf;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Auth;
 use InvalidArgumentException;
 use Livewire\Attributes\Layout;
 use Livewire\Attributes\Locked;
 use Livewire\Component;
+use Livewire\WithPagination;
 use RuntimeException;
 
+/**
+ * UX/presentation redesign (targeted — the subscription architecture
+ * itself, built earlier this engagement, is untouched): groups the
+ * catalogue's (tier x billing period) SKUs into one card per PlanTier with
+ * a shared billing-frequency selector, rather than one card per SKU, and
+ * organizes the page into Overview / Plans & Pricing / Billing History
+ * tabs. Every displayed price/limit/feature/recommendation/action is
+ * computed here from the real subscription services on each render —
+ * nothing commercial is hardcoded into Blade.
+ */
 #[Layout('layouts.admin')]
 class Index extends Component
 {
-    /** Which plan the landlord has picked but not yet committed a payment method for — the "checkout summary, choose payment method" step (Stage 3-9 item 3), never itself creates a payment request. */
+    use WithPagination;
+
+    public string $activeTab = 'overview';
+
+    public string $billingPeriod = 'monthly';
+
+    public bool $showFeatureComparison = false;
+
+    public string $billingStatusFilter = 'all';
+
+    /** Which plan the landlord has picked but not yet committed a payment method for — the checkout review step, never itself creates a payment request. */
     public ?int $selectedPlanId = null;
 
     public ?int $submittingPaymentId = null;
@@ -35,16 +62,37 @@ class Index extends Component
     #[Locked]
     public ?int $pendingTransactionId = null;
 
+    private const BILLING_PERIODS = ['monthly' => 'Monthly', 'quarterly' => 'Quarterly', 'semi_annual' => 'Every 6 months', 'annual' => 'Annual'];
+
     public function mount(): void
     {
         abort_unless(Auth::user()->hasRole('landlord'), 403);
         $this->stkPhone = (string) (Auth::user()->phone ?? '');
     }
 
-    /** Checkout summary step — shows the plan's real, server-held price/interval before any payment method is chosen. Picking a different plan or cancelling writes nothing. */
+    public function setBillingPeriod(string $period): void
+    {
+        if (array_key_exists($period, self::BILLING_PERIODS)) {
+            $this->billingPeriod = $period;
+        }
+    }
+
+    public function toggleFeatureComparison(): void
+    {
+        $this->showFeatureComparison = ! $this->showFeatureComparison;
+    }
+
+    public function updatedBillingStatusFilter(): void
+    {
+        $this->resetPage();
+    }
+
+    // --- Existing checkout flow (unchanged behavior — Stage 3-9 item 3) ---
+
     public function selectPlan(int $planId): void
     {
         $this->selectedPlanId = SubscriptionPlan::active()->findOrFail($planId)->id;
+        $this->activeTab = 'plans';
     }
 
     public function cancelPlanSelection(): void
@@ -109,6 +157,7 @@ class Index extends Component
      */
     public function payViaStkPush(int $planId): void
     {
+        $this->activeTab = 'plans';
         $plan = SubscriptionPlan::findOrFail($planId);
 
         $data = $this->validate(['stkPhone' => ['required', 'string', 'regex:/^(?:0|\+?254)?7\d{8}$|^(?:0|\+?254)?1\d{8}$/']]);
@@ -177,6 +226,264 @@ class Index extends Component
         );
     }
 
+    // --- New: Free / upgrade / downgrade / period-change actions ----------
+
+    public function chooseFree(): void
+    {
+        try {
+            app(SubscriptionService::class)->activateFreeTier(Auth::user(), Auth::user());
+            session()->flash('status', 'You are now on the Free plan.');
+        } catch (InvalidArgumentException $e) {
+            session()->flash('error', $e->getMessage());
+        }
+    }
+
+    public function upgradeToPlan(int $planId): void
+    {
+        $plan = SubscriptionPlan::active()->findOrFail($planId);
+
+        try {
+            $result = app(SubscriptionPaymentService::class)->upgradeNow(Auth::user(), $plan, Auth::user());
+
+            session()->flash('status', $result['requires_payment']
+                ? 'Upgrade started — pay the remaining balance below to activate '.$plan->name.'.'
+                : 'Upgraded to '.$plan->name.' — your new plan is active now.');
+        } catch (InvalidArgumentException $e) {
+            session()->flash('error', $e->getMessage());
+        }
+    }
+
+    public function scheduleDowngradeToPlan(int $planId): void
+    {
+        $plan = SubscriptionPlan::active()->findOrFail($planId);
+
+        try {
+            app(SubscriptionService::class)->scheduleDowngrade(Auth::id(), $plan, Auth::user());
+            session()->flash('status', 'Downgrade to '.$plan->name.' scheduled — it will take effect once your current paid period ends.');
+        } catch (InvalidArgumentException $e) {
+            session()->flash('error', $e->getMessage());
+        }
+    }
+
+    public function schedulePeriodChangeToPlan(int $planId): void
+    {
+        $plan = SubscriptionPlan::active()->findOrFail($planId);
+
+        try {
+            app(SubscriptionService::class)->schedulePeriodChange(Auth::id(), $plan, Auth::user());
+            session()->flash('status', 'Billing frequency change to '.$plan->name.' scheduled for your next renewal.');
+        } catch (InvalidArgumentException $e) {
+            session()->flash('error', $e->getMessage());
+        }
+    }
+
+    public function cancelScheduledChange(): void
+    {
+        app(SubscriptionService::class)->cancelScheduledPlanChange(Auth::id());
+        session()->flash('status', 'Scheduled plan change cancelled.');
+    }
+
+    // --- View-model builders ------------------------------------------------
+
+    /**
+     * One row per visible PlanTier (public tiers + this landlord's own
+     * private custom tier, if any) in tier order — never one row per
+     * (tier x period) SKU. $plan is this tier's SKU for the currently
+     * selected billing period (null if the tier has no active SKU for it
+     * — Free never varies by period at all).
+     */
+    private function tierCards(int $landlordId, array $status, array $usage, bool $advancePaymentsEnabled): array
+    {
+        $tiers = PlanTier::active()->visibleTo($landlordId)->orderBy('sort_order')->get();
+        $labels = FeatureEntitlementService::tierGateableLabels();
+        $subscription = $status['subscription'];
+        $currentTierId = $subscription?->plan?->plan_tier_id;
+        $previousFeatures = [];
+        $previousTierName = null;
+        $cards = [];
+
+        foreach ($tiers as $tier) {
+            $revision = $tier->currentRevision;
+            $limits = $revision?->limits() ?? $tier->limits();
+            $features = $revision?->features_snapshot ?? $tier->features ?? [];
+
+            $plansByPeriod = SubscriptionPlan::where('plan_tier_id', $tier->id)->where('is_active', true)->get()->keyBy('billing_period');
+            $isFree = $tier->key === 'free';
+            $period = $isFree ? 'monthly' : $this->billingPeriod;
+            $plan = $plansByPeriod->get($period);
+
+            $monthlyPlan = $plansByPeriod->get('monthly');
+            $effectiveMonthly = null;
+            $savings = null;
+
+            if ($plan && $monthlyPlan && $plan->billing_period !== 'monthly') {
+                $months = $plan->periodMonths();
+                $effectiveMonthly = Money::round(Money::div((string) $plan->price, (string) $months));
+                $fullPriceAtMonthlyRate = Money::round(Money::mul((string) $monthlyPlan->price, (string) $months));
+                $savings = Money::round(Money::sub($fullPriceAtMonthlyRate, (string) $plan->price));
+
+                if (Money::compare($savings, '0') <= 0) {
+                    $savings = null;
+                }
+            }
+
+            $newFeatureKeys = $previousTierName !== null && empty(array_diff($previousFeatures, $features))
+                ? array_diff($features, $previousFeatures)
+                : $features;
+            $inheritsFrom = ($previousTierName !== null && empty(array_diff($previousFeatures, $features))) ? $previousTierName : null;
+
+            $benefitLabels = array_values(array_filter(array_map(fn ($key) => $labels[$key] ?? null, $newFeatureKeys)));
+
+            if ($inheritsFrom && empty($benefitLabels)) {
+                // Same feature set as the previous tier — differentiated by capacity alone (e.g. Growth vs Basic).
+                $benefitLabels[] = 'Larger property and unit capacity';
+            }
+
+            $cards[] = [
+                'tier' => $tier,
+                'plan' => $plan,
+                'is_free' => $isFree,
+                'is_custom' => $tier->is_custom,
+                'is_enterprise_no_sku' => $plansByPeriod->isEmpty() && ! $isFree,
+                'limits' => $limits,
+                'inherits_from' => $inheritsFrom,
+                'benefits' => $benefitLabels,
+                'effective_monthly' => $effectiveMonthly,
+                'savings' => $savings,
+                'fits_usage' => $this->tierFitsUsage($limits, $usage),
+                'is_current' => $currentTierId === $tier->id,
+                'action' => $this->actionFor($tier, $plan, $status, $usage, $limits, $currentTierId, $advancePaymentsEnabled),
+            ];
+
+            $previousFeatures = $features;
+            $previousTierName = $tier->name;
+        }
+
+        return $cards;
+    }
+
+    /** @return array{type: string, label: string, disabled: bool, reason: ?string} */
+    private function actionFor(PlanTier $tier, ?SubscriptionPlan $plan, array $status, array $usage, array $limits, ?int $currentTierId, bool $advancePaymentsEnabled): array
+    {
+        $fits = $this->tierFitsUsage($limits, $usage);
+        $subscription = $status['subscription'];
+
+        if ($tier->is_custom || ($tier->key === 'enterprise' && ! $plan)) {
+            return ['type' => 'contact', 'label' => 'Contact Us', 'disabled' => false, 'reason' => null];
+        }
+
+        if ($tier->key === 'free') {
+            if ($status['is_entitled'] && $currentTierId === $tier->id) {
+                return ['type' => 'current', 'label' => 'Current Plan', 'disabled' => true, 'reason' => null];
+            }
+
+            return $fits
+                ? ['type' => 'free', 'label' => 'Choose Free', 'disabled' => false, 'reason' => null]
+                : ['type' => 'free', 'label' => 'Choose Free', 'disabled' => true, 'reason' => "Your current usage exceeds Free's capacity."];
+        }
+
+        if (! $plan) {
+            return ['type' => 'unavailable', 'label' => 'Not Available', 'disabled' => true, 'reason' => 'Not available for this billing frequency.'];
+        }
+
+        if (! $fits) {
+            return ['type' => 'unfit', 'label' => 'Upgrade Required', 'disabled' => true, 'reason' => 'Your current usage exceeds this plan\'s capacity.'];
+        }
+
+        if ($status['mode'] === SubscriptionService::MODE_FREE_ACCESS) {
+            return ['type' => 'not_required', 'label' => 'Not Required Right Now', 'disabled' => true, 'reason' => 'Subscription is not required while the platform is free to use.'];
+        }
+
+        if ($status['is_entitled'] && $currentTierId === $tier->id) {
+            return $subscription?->plan_id === $plan->id
+                ? ['type' => 'current', 'label' => 'Current Plan', 'disabled' => true, 'reason' => null]
+                : ['type' => 'change_period', 'label' => 'Change Billing Frequency', 'disabled' => false, 'reason' => null];
+        }
+
+        if ($status['is_entitled'] && $currentTierId !== null) {
+            $currentSortOrder = PlanTier::find($currentTierId)?->sort_order ?? 0;
+
+            return $tier->sort_order > $currentSortOrder
+                ? ['type' => 'upgrade', 'label' => 'Upgrade Plan', 'disabled' => false, 'reason' => null]
+                : ['type' => 'downgrade', 'label' => 'Schedule Downgrade', 'disabled' => false, 'reason' => null];
+        }
+
+        if ($status['mode'] === SubscriptionService::MODE_NOTICE_PERIOD && ! $status['is_advance_scheduled']) {
+            if (! $advancePaymentsEnabled) {
+                return ['type' => 'advance_unavailable', 'label' => 'Subscribe in Advance', 'disabled' => true, 'reason' => 'Advance payment is not yet available during the notice period — check back soon.'];
+            }
+
+            return ['type' => 'advance', 'label' => 'Subscribe in Advance', 'disabled' => false, 'reason' => null];
+        }
+
+        if ($status['is_advance_scheduled']) {
+            return ['type' => 'advance_scheduled', 'label' => 'Advance Payment Received', 'disabled' => true, 'reason' => null];
+        }
+
+        $isRenewal = $subscription?->plan?->plan_tier_id === $tier->id;
+
+        return $isRenewal
+            ? ['type' => 'renew', 'label' => 'Renew Plan', 'disabled' => false, 'reason' => null]
+            : ['type' => 'subscribe', 'label' => 'Choose Plan', 'disabled' => false, 'reason' => null];
+    }
+
+    /** @param array{properties_limit: ?int, units_limit: ?int, team_seats_limit: ?int, tenancies_limit: ?int} $limits */
+    private function tierFitsUsage(array $limits, array $usage): bool
+    {
+        $map = ['properties_limit' => 'properties', 'units_limit' => 'units', 'team_seats_limit' => 'team_seats', 'tenancies_limit' => 'tenancies'];
+
+        foreach ($map as $limitKey => $usageKey) {
+            $limit = $limits[$limitKey] ?? null;
+
+            if ($limit !== null && ($usage[$usageKey] ?? 0) > $limit) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /** The lowest-priced (monthly) public tier that fits the landlord's actual current usage — never hardcoded. */
+    private function recommendedTier(array $usage): ?PlanTier
+    {
+        return PlanTier::active()->where('is_custom', false)->orderBy('sort_order')->get()
+            ->first(fn (PlanTier $tier) => $this->tierFitsUsage($tier->currentRevision?->limits() ?? $tier->limits(), $usage));
+    }
+
+    /** @return array<int, array{category: string, label: string, values: array<int, bool>}> */
+    private function featureComparisonRows(Collection $tiers): array
+    {
+        $categories = [
+            'contracts.templates' => 'Contract management',
+            'sms.automated_reminders' => 'Automation',
+            'utilities.manage' => 'Utilities',
+            'tax_reporting.access' => 'Reporting & analytics',
+            'maintenance.work_orders' => 'Maintenance',
+            'vendor_management' => 'Maintenance',
+            'maintenance.preventive_schedules' => 'Maintenance',
+            'reports.advanced' => 'Reporting & analytics',
+            'analytics.advanced' => 'Reporting & analytics',
+            'support.priority' => 'Support',
+        ];
+
+        $labels = FeatureEntitlementService::tierGateableLabels();
+        $rows = [];
+
+        foreach ($labels as $key => $label) {
+            $rows[] = [
+                'category' => $categories[$key] ?? 'Other',
+                'label' => $label,
+                'values' => $tiers->map(function (PlanTier $tier) use ($key) {
+                    $features = $tier->currentRevision?->features_snapshot ?? $tier->features ?? [];
+
+                    return in_array($key, $features, true);
+                })->all(),
+            ];
+        }
+
+        return $rows;
+    }
+
     /**
      * Reads the landlord's state entirely through
      * SubscriptionService::effectiveStatusFor() — the single reusable
@@ -193,11 +500,19 @@ class Index extends Component
         $status = $subscriptions->effectiveStatusFor($landlordId);
         $pendingPayment = $status['pending_payment'];
 
+        $usage = app(LandlordCapacityService::class)->usage($landlordId);
+        $limits = app(LandlordCapacityService::class)->limits($landlordId);
+        $tiers = PlanTier::active()->visibleTo($landlordId)->orderBy('sort_order')->get();
+
         return view('livewire.landlord.subscription.index', [
             'status' => $status,
             'plans' => SubscriptionPlan::active()->orderBy('price')->get(),
             'selectedPlan' => $this->selectedPlanId ? SubscriptionPlan::active()->find($this->selectedPlanId) : null,
-            'history' => $payments->historyFor($landlordId),
+            'billingHistory' => SubscriptionPayment::where('user_id', $landlordId)
+                ->when($this->billingStatusFilter !== 'all', fn ($q) => $q->where('status', $this->billingStatusFilter))
+                ->with('plan')
+                ->latest()
+                ->paginate(10),
             // Composed live from THIS specific payment request's own
             // reference/amount — never shown without a real request behind
             // it (Stage 3-9 item 3).
@@ -208,8 +523,8 @@ class Index extends Component
                 : null,
             'noticeAnnouncement' => $subscriptions->noticeAnnouncement(),
             'activeRestrictionLabels' => array_map(
-                fn ($key) => \App\Services\FeatureEntitlementService::restrictableFeatures()[$key] ?? $key,
-                app(\App\Services\FeatureEntitlementService::class)->activeRestrictions(),
+                fn ($key) => FeatureEntitlementService::restrictableFeatures()[$key] ?? $key,
+                app(FeatureEntitlementService::class)->activeRestrictions(),
             ),
             'stkPushConfigured' => $payments->stkPushConfigured(),
             'manualPaymentAvailable' => $payments->paybillConfigured(),
@@ -217,6 +532,16 @@ class Index extends Component
             'paymentsEnabled' => $payments->paymentsEnabled(),
             'gatewayReadiness' => app(\App\Services\PaymentGatewayService::class)->readinessState(),
             'pendingTransaction' => $this->ownPendingTransaction(),
+
+            // --- New view-model data for the redesigned page ---
+            'billingPeriods' => self::BILLING_PERIODS,
+            'usage' => $usage,
+            'limits' => $limits,
+            'tierCards' => $this->tierCards($landlordId, $status, $usage, $payments->advancePaymentsEnabled()),
+            'recommendedTier' => $this->recommendedTier($usage),
+            'featureComparisonRows' => collect($this->featureComparisonRows($tiers)),
+            'creditBalance' => app(CreditLedgerService::class)->balance($landlordId),
+            'canActivateFree' => $subscriptions->canActivateFreeTier($landlordId),
         ]);
     }
 }

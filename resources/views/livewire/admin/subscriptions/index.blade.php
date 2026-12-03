@@ -673,6 +673,24 @@
                         </ul>
                     </div>
                 @endif
+
+                @if ($activationHeldPayments->isNotEmpty())
+                    <div class="bg-white shadow-sm rounded-lg border border-amber-300 p-6 space-y-3 max-w-xl">
+                        <h3 class="text-sm font-semibold text-charcoal">Activation Held Payments</h3>
+                        <p class="text-xs text-brand-slate">Genuinely confirmed and verified — the payment itself is not in question — but not yet applied to the subscription. Nothing here was rejected or lost; retry once the condition below has cleared.</p>
+                        <ul class="text-sm divide-y divide-brand-border">
+                            @foreach ($activationHeldPayments as $held)
+                                <li class="py-2 flex items-center justify-between gap-3">
+                                    <span>
+                                        {{ $held->user->name }} — {{ $held->plan->name }} (KSh {{ number_format($held->amount, 2) }})
+                                        <span class="block text-xs text-amber-700">{{ $held->activation_hold_reason === 'quotation_expired' ? 'Quotation expired before activation' : 'Portfolio no longer fits the quoted plan' }}</span>
+                                    </span>
+                                    <button type="button" wire:click="retryActivation({{ $held->id }})" wire:confirm="Retry activating this payment now?" class="shrink-0 text-xs font-medium text-teal hover:underline">Retry</button>
+                                </li>
+                            @endforeach
+                        </ul>
+                    </div>
+                @endif
             @endif
         </div>
     </div>

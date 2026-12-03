@@ -125,6 +125,19 @@ class Form extends Component
         }
 
         if ($this->property) {
+            // Only a transition INTO inactive is gated — editing any other
+            // field on an already-inactive property, or an active one
+            // staying active, never hits this check.
+            if ($data['status'] === 'inactive' && $this->property->status !== 'inactive') {
+                $reason = $this->property->deactivationBlockReason();
+
+                if ($reason) {
+                    $this->addError('status', $reason);
+
+                    return;
+                }
+            }
+
             $this->property->update($data);
         } else {
             Property::create($data);

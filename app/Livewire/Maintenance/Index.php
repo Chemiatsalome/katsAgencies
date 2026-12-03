@@ -10,6 +10,7 @@ use App\Models\MaintenanceTask;
 use App\Models\Property;
 use App\Models\Tenancy;
 use App\Models\Vendor;
+use App\Services\FeatureEntitlementService;
 use App\Services\MaintenanceCostService;
 use App\Services\NotificationService;
 use Illuminate\Support\Facades\Auth;
@@ -986,9 +987,23 @@ class Index extends Component
         $this->showVendorForm = true;
     }
 
+    /**
+     * vendor_management is Basic+ — a stricter requirement than the
+     * maintenance.work_orders gate (Starter+) already protecting this
+     * entire page's route, so it needs its own check here rather than
+     * relying on that one.
+     */
     public function saveVendor(): void
     {
         $this->authorize('create', Vendor::class);
+
+        $landlordId = Auth::user()->landlordId();
+
+        if ($landlordId && app(FeatureEntitlementService::class)->isRestricted('vendor_management', $landlordId)) {
+            $this->addError('vendor_name', 'Vendor management requires a Basic plan or higher. Upgrade your plan to continue.');
+
+            return;
+        }
 
         $data = $this->validate([
             'vendor_name' => ['required', 'string', 'max:255'],

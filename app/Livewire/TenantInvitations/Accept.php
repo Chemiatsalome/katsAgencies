@@ -2,6 +2,9 @@
 
 namespace App\Livewire\TenantInvitations;
 
+use App\Exceptions\CapacityExceededException;
+use App\Exceptions\PropertyDeactivatedException;
+use App\Models\Tenancy;
 use App\Models\Tenant;
 use App\Models\TenantInvitation;
 use App\Rules\ValidPhoneNumber;
@@ -181,7 +184,29 @@ class Accept extends Component
      */
     private function completeWithTenant(Tenant $tenant): void
     {
-        $tenancy = DB::transaction(function () use ($tenant) {
+        try {
+            $tenancy = $this->createTenancyForInvitation($tenant);
+        } catch (CapacityExceededException|PropertyDeactivatedException $e) {
+            $this->invitation->refresh();
+            $this->addError('name', $e->getMessage());
+
+            return;
+        }
+
+        $this->invitation->refresh();
+
+        if (! $tenancy) {
+            $this->addError('name', 'This invitation is no longer available.');
+
+            return;
+        }
+
+        $this->notifyAndRedirect($tenant, $tenancy);
+    }
+
+    private function createTenancyForInvitation(Tenant $tenant): ?Tenancy
+    {
+        return DB::transaction(function () use ($tenant) {
             $locked = TenantInvitation::where('id', $this->invitation->id)->lockForUpdate()->first();
 
             if (! $locked || ! $locked->isUsable()) {
@@ -218,15 +243,10 @@ class Accept extends Component
 
             return $tenancy;
         });
+    }
 
-        $this->invitation->refresh();
-
-        if (! $tenancy) {
-            $this->addError('name', 'This invitation is no longer available.');
-
-            return;
-        }
-
+    private function notifyAndRedirect(Tenant $tenant, Tenancy $tenancy): void
+    {
         app(NotificationService::class)->notifyPropertyStakeholders(
             $this->invitation->house->block->property,
             'tenant_registered',

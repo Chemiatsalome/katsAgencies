@@ -161,7 +161,7 @@ Route::middleware(['auth', 'role:landlord|manager'])->prefix('manage')->name('ma
     // Utilities (Phase 2) — not gated by collection.confirmed: electricity/
     // water tracking never depends on how rent itself gets collected (see
     // that middleware's own docblock).
-    Route::get('utilities', \App\Livewire\Utilities\Index::class)->name('utilities.index');
+    Route::get('utilities', \App\Livewire\Utilities\Index::class)->name('utilities.index')->middleware('feature.allowed:utilities.manage');
 
     // Tenancy
     Route::get('tenants', \App\Livewire\Tenants\Index::class)->name('tenants.index');
@@ -187,9 +187,9 @@ Route::middleware(['auth', 'role:landlord|manager'])->prefix('manage')->name('ma
     // single place that answers "where do things stand across everyone".
     Route::get('contracts', \App\Livewire\Contracts\Index::class)->name('contracts.index');
 
-    Route::get('contract-templates', \App\Livewire\ContractTemplates\Index::class)->name('contract-templates.index');
-    Route::get('contract-templates/create', \App\Livewire\ContractTemplates\Form::class)->name('contract-templates.create');
-    Route::get('contract-templates/{template}/edit', \App\Livewire\ContractTemplates\Form::class)->name('contract-templates.edit');
+    Route::get('contract-templates', \App\Livewire\ContractTemplates\Index::class)->name('contract-templates.index')->middleware('feature.allowed:contracts.templates');
+    Route::get('contract-templates/create', \App\Livewire\ContractTemplates\Form::class)->name('contract-templates.create')->middleware('feature.allowed:contracts.templates');
+    Route::get('contract-templates/{template}/edit', \App\Livewire\ContractTemplates\Form::class)->name('contract-templates.edit')->middleware('feature.allowed:contracts.templates');
 
     Route::get('tenant-invitations', \App\Livewire\TenantInvitations\Index::class)->name('tenant-invitations.index');
     Route::get('tenant-invitations/create', \App\Livewire\TenantInvitations\Create::class)->name('tenant-invitations.create')->middleware('feature.allowed:tenants.onboard');
@@ -209,7 +209,10 @@ Route::middleware(['auth', 'role:landlord|manager'])->prefix('manage')->name('ma
         Route::get('deposits', \App\Livewire\Deposits\Index::class)->name('deposits.index');
         Route::get('finance/overview', \App\Livewire\Finance\Overview::class)->name('finance.overview');
         Route::get('payments', \App\Livewire\Landlord\Payments\Index::class)->name('payments.index');
-        Route::get('reports', \App\Livewire\Reports\Index::class)->name('reports.index')->middleware('feature.allowed:reports.advanced');
+        // Not gated by feature.allowed:reports.advanced — this page's
+        // basic report types stay universal; only the advanced ones are
+        // gated internally (see Reports\Index::ADVANCED_TYPES).
+        Route::get('reports', \App\Livewire\Reports\Index::class)->name('reports.index');
     });
 
     Route::get('expenses', \App\Livewire\Expenses\Index::class)->name('expenses.index');
@@ -220,10 +223,10 @@ Route::middleware(['auth', 'role:landlord|manager'])->prefix('manage')->name('ma
     Route::get('income/{income}/edit', \App\Livewire\Income\Form::class)->name('income.edit');
 
     // Maintenance
-    Route::get('maintenance', \App\Livewire\Maintenance\Index::class)->name('maintenance.index');
-    Route::get('maintenance/schedules', \App\Livewire\Maintenance\Schedules\Index::class)->name('maintenance.schedules.index');
-    Route::get('maintenance/schedules/create', \App\Livewire\Maintenance\Schedules\Form::class)->name('maintenance.schedules.create');
-    Route::get('maintenance/schedules/{schedule}/edit', \App\Livewire\Maintenance\Schedules\Form::class)->name('maintenance.schedules.edit');
+    Route::get('maintenance', \App\Livewire\Maintenance\Index::class)->name('maintenance.index')->middleware('feature.allowed:maintenance.work_orders');
+    Route::get('maintenance/schedules', \App\Livewire\Maintenance\Schedules\Index::class)->name('maintenance.schedules.index')->middleware('feature.allowed:maintenance.preventive_schedules');
+    Route::get('maintenance/schedules/create', \App\Livewire\Maintenance\Schedules\Form::class)->name('maintenance.schedules.create')->middleware('feature.allowed:maintenance.preventive_schedules');
+    Route::get('maintenance/schedules/{schedule}/edit', \App\Livewire\Maintenance\Schedules\Form::class)->name('maintenance.schedules.edit')->middleware('feature.allowed:maintenance.preventive_schedules');
 
     // Communication
     Route::get('notifications', \App\Livewire\Notifications\Index::class)->name('notifications.index');
@@ -258,7 +261,7 @@ Route::middleware(['auth', 'role:landlord'])->prefix('manage')->name('manage.')-
     Route::get('support', \App\Livewire\Support\Index::class)->name('support.index');
 
     // Landlord-only, like every other Finance-group page (see PermissionSeeder) — never delegable to a manager.
-    Route::get('tax', \App\Livewire\Tax\Index::class)->name('tax.index');
+    Route::get('tax', \App\Livewire\Tax\Index::class)->name('tax.index')->middleware('feature.allowed:tax_reporting.access');
 
     Route::middleware('collection.confirmed')->group(function () {
         Route::get('managers', \App\Livewire\Managers\Index::class)->name('managers.index');

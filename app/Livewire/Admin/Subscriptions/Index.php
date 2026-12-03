@@ -594,8 +594,33 @@ class Index extends Component
         $this->authorizeManage();
 
         try {
-            app(SubscriptionPaymentService::class)->verify(SubscriptionPayment::findOrFail($id), Auth::user());
-            session()->flash('status', 'Payment verified — subscription activated/renewed.');
+            $verified = app(SubscriptionPaymentService::class)->verify(SubscriptionPayment::findOrFail($id), Auth::user());
+
+            // Correction 4: a genuinely confirmed payment whose quotation
+            // has since expired, or whose quoted capacity no longer fits,
+            // is held rather than activated — the admin needs to see that
+            // distinction immediately, not a message claiming it renewed
+            // when it didn't.
+            session()->flash('status', $verified->activated_at
+                ? 'Payment verified — subscription activated/renewed.'
+                : 'Payment verified, but activation is on hold — see Activation Held Payments below.');
+        } catch (RuntimeException $e) {
+            session()->flash('error', $e->getMessage());
+        }
+    }
+
+    public function retryActivation(int $id): void
+    {
+        $this->authorizeManage();
+
+        $payment = SubscriptionPayment::findOrFail($id);
+
+        try {
+            app(SubscriptionPaymentService::class)->retryHeldActivation($payment, Auth::user());
+
+            session()->flash('status', $payment->refresh()->activated_at
+                ? 'Activation applied — subscription activated/renewed.'
+                : 'Still on hold — the condition that blocked activation has not cleared yet.');
         } catch (RuntimeException $e) {
             session()->flash('error', $e->getMessage());
         }
@@ -781,7 +806,7 @@ class Index extends Component
     {
         $this->authorizeManage();
 
-        app(SubscriptionService::class)->revokeExemption($landlordId);
+        app(SubscriptionService::class)->revokeExemption($landlordId, Auth::user());
         session()->flash('status', 'Exemption revoked — the landlord has been notified.');
     }
 
@@ -935,6 +960,7 @@ class Index extends Component
             'gatewayEnabled' => app(\App\Services\PaymentGatewayService::class)->platformEnabled(),
             'gatewayReadiness' => app(\App\Services\PaymentGatewayService::class)->readinessState(),
             'pendingAdvancePayments' => $payments->pendingAdvancePayments(),
+            'activationHeldPayments' => $payments->activationHeldPayments(),
             'overviewCounts' => $subscriptions->overviewCounts(),
             'exemptionReasonCategories' => self::EXEMPTION_REASON_CATEGORIES,
         ]);

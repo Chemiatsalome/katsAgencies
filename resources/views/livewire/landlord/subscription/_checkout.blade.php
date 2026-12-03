@@ -1,9 +1,11 @@
-{{-- Shared checkout flow (Stage 3-9 item 3): plan grid -> checkout summary
-     (real, server-held price/interval) -> choose payment method -> generate
-     a real payment request -> pay -> instructions tied to that one request's
-     own reference -> processing/verification status. Included from both the
-     NOTICE_PERIOD (advance payment) and ENFORCED (restore access) branches
-     of index.blade.php, which differ only in the surrounding copy. --}}
+{{-- Shared checkout flow (Stage 3-9 item 3): checkout review (real,
+     server-held price/interval/benefits/coverage dates) -> choose payment
+     method -> generate a real payment request -> pay -> instructions tied
+     to that one request's own reference -> processing/verification
+     status. Included only from the Plans & Pricing tab — selectPlan()/
+     payViaStkPush() switch the active tab here automatically. The tier
+     grid above this partial is the only plan picker; this partial never
+     renders a second one. --}}
 
 @if ($status['pending_payment'])
     {{-- A request already exists — show its own instructions/status, never a generic payment-method picker. --}}
@@ -61,17 +63,33 @@
     </div>
 
 @elseif ($selectedPlan)
-    {{-- Checkout summary + choose payment method — the amount shown is exactly what createPaymentRequest() will charge; it is never client-editable. --}}
+    {{-- Checkout review — the amount shown is exactly what createPaymentRequest() will charge; it is never client-editable. --}}
+    @php($schedule = app(\App\Services\SubscriptionPaymentService::class)->computeSchedule(auth()->user(), $selectedPlan))
     <div class="bg-white shadow-sm rounded-lg border border-brand-border p-5 space-y-3">
         <h3 class="text-sm font-semibold text-charcoal">Checkout Summary</h3>
         <div class="text-sm text-brand-slate space-y-1">
             <p>Plan: <strong class="text-charcoal">{{ $selectedPlan->name }}</strong></p>
-            <p>Billing interval: <strong class="text-charcoal capitalize">{{ $selectedPlan->billing_period }}</strong></p>
-            <p>Amount: <strong class="text-charcoal">KSh {{ number_format($selectedPlan->price, 2) }}</strong></p>
+            <p>Billing interval: <strong class="text-charcoal capitalize">{{ $billingPeriods[$selectedPlan->billing_period] ?? $selectedPlan->billing_period }}</strong></p>
+            <p>Coverage: <strong class="text-charcoal">{{ $schedule['period_start']->format('d M Y') }} &mdash; {{ $schedule['period_end']->format('d M Y') }}</strong>{{ $schedule['is_advance'] ? ' (starts once enforcement begins)' : '' }}</p>
+            <p>Total price: <strong class="text-charcoal">KSh {{ number_format($selectedPlan->price, 2) }}</strong></p>
             @if ($selectedPlan->description)
                 <p>{{ $selectedPlan->description }}</p>
             @endif
         </div>
+
+        @if (($card = collect($tierCards)->first(fn ($c) => $c['plan']?->id === $selectedPlan->id)) && ! empty($card['benefits']))
+            <div class="pt-2 border-t border-brand-border">
+                <p class="text-xs font-semibold text-charcoal">What's included</p>
+                <ul class="text-xs text-brand-slate mt-1 list-disc pl-4">
+                    @if ($card['inherits_from'])
+                        <li>Everything in {{ $card['inherits_from'] }}</li>
+                    @endif
+                    @foreach ($card['benefits'] as $benefit)
+                        <li>{{ $benefit }}</li>
+                    @endforeach
+                </ul>
+            </div>
+        @endif
 
         <div class="pt-2 border-t border-brand-border space-y-2">
             @if (! $stkPushConfigured && ! $manualPaymentAvailable)
@@ -97,26 +115,5 @@
             @endif
             <button wire:click="cancelPlanSelection" class="text-sm text-brand-slate hover:underline ml-2">Back</button>
         </div>
-    </div>
-
-@else
-    {{-- Plan picker — review pricing/interval/features, then select. --}}
-    @if (! $stkPushConfigured && ! $manualPaymentAvailable)
-        <div class="rounded-md bg-navy-light/40 border border-navy/10 p-4 text-sm text-charcoal">
-            Online payment isn't available right now ({{ $gatewayReadiness['label'] }}). Please check back shortly, or contact an administrator.
-        </div>
-    @endif
-    <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        @foreach ($plans as $plan)
-            <div class="border border-brand-border rounded-md p-3">
-                <p class="text-sm font-semibold text-charcoal">{{ $plan->name }}</p>
-                <p class="text-xs text-brand-slate capitalize">{{ $plan->billing_period }}</p>
-                <p class="text-lg font-bold text-charcoal mt-1">KSh {{ number_format($plan->price, 2) }}</p>
-                @if ($plan->description)
-                    <p class="text-xs text-brand-slate mt-1">{{ $plan->description }}</p>
-                @endif
-                <button wire:click="selectPlan({{ $plan->id }})" class="mt-2 w-full text-xs font-semibold text-white bg-navy rounded-md py-1.5 hover:bg-navy-dark">Subscribe Now</button>
-            </div>
-        @endforeach
     </div>
 @endif

@@ -162,6 +162,47 @@ class Property extends Model
     }
 
     /**
+     * Why deactivating this property isn't currently allowed, or null if it
+     * is. Deactivation excludes a property from
+     * LandlordCapacityService::usage()'s active-only count — without this
+     * guard a landlord could deactivate to free up portfolio capacity while
+     * an occupying tenancy, an imminent one (a reserved/pending_approval
+     * unit), unsettled rent, or an unreturned deposit is still live on it.
+     */
+    public function deactivationBlockReason(): ?string
+    {
+        $houseIds = $this->houses()->pluck('houses.id');
+
+        if ($houseIds->isEmpty()) {
+            return null;
+        }
+
+        if (Tenancy::whereIn('house_id', $houseIds)->whereIn('status', Tenancy::OCCUPYING_STATUSES)->exists()) {
+            return 'This property has a tenant currently occupying a unit and cannot be deactivated.';
+        }
+
+        if (House::whereKey($houseIds)->whereIn('status', ['reserved', 'pending_approval'])->exists()) {
+            return 'This property has a unit reserved or pending approval and cannot be deactivated.';
+        }
+
+        if (RentCharge::whereHas('tenancy', fn (Builder $q) => $q->whereIn('house_id', $houseIds))
+            ->whereIn('status', ['unpaid', 'partial', 'overdue'])
+            ->exists()) {
+            return 'This property has unpaid or overdue rent charges and cannot be deactivated.';
+        }
+
+        $hasHeldDeposit = Tenancy::whereIn('house_id', $houseIds)
+            ->get()
+            ->contains(fn (Tenancy $tenancy) => $tenancy->depositHeldBalance() > 0.0);
+
+        if ($hasHeldDeposit) {
+            return 'This property has a tenant deposit still held and not yet returned, and cannot be deactivated.';
+        }
+
+        return null;
+    }
+
+    /**
      * Everything this user (landlord, manager, or admin) is allowed to see —
      * the single scope both list-view queries and Policy checks should run
      * through, so the two can never drift apart. Admin gets no restriction

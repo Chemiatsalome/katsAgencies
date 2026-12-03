@@ -2,6 +2,8 @@
 
 namespace App\Livewire\Tenancies;
 
+use App\Exceptions\CapacityExceededException;
+use App\Exceptions\PropertyDeactivatedException;
 use App\Livewire\Concerns\ManagesTenancyTermFields;
 use App\Models\Block;
 use App\Models\House;
@@ -241,16 +243,22 @@ class Form extends Component
 
         $provisioning = app(TenancyProvisioningService::class);
 
-        if ($this->newTenant) {
-            $tenancy = $provisioning->createTenantAndTenancy([
-                'name' => $this->new_tenant_name,
-                'business_name' => $this->new_tenant_business_name ?: null,
-                'phone' => $this->new_tenant_phone,
-                'payment_due_day' => $this->new_tenant_payment_due_day,
-            ], $tenancyData);
-        } else {
-            $tenant = Tenant::findOrFail($this->tenant_id);
-            $tenancy = $provisioning->createTenancyForExistingTenant($tenant, $tenancyData);
+        try {
+            if ($this->newTenant) {
+                $tenancy = $provisioning->createTenantAndTenancy([
+                    'name' => $this->new_tenant_name,
+                    'business_name' => $this->new_tenant_business_name ?: null,
+                    'phone' => $this->new_tenant_phone,
+                    'payment_due_day' => $this->new_tenant_payment_due_day,
+                ], $tenancyData);
+            } else {
+                $tenant = Tenant::findOrFail($this->tenant_id);
+                $tenancy = $provisioning->createTenancyForExistingTenant($tenant, $tenancyData);
+            }
+        } catch (CapacityExceededException|PropertyDeactivatedException $e) {
+            $this->addError('house_id', $e->getMessage());
+
+            return;
         }
 
         // The "just created" signal travels as a query param on the

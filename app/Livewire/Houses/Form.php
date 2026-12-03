@@ -2,8 +2,12 @@
 
 namespace App\Livewire\Houses;
 
+use App\Exceptions\CapacityExceededException;
 use App\Models\Block;
 use App\Models\House;
+use App\Models\User;
+use App\Services\LandlordCapacityService;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Livewire\Component;
 use Livewire\Attributes\Layout;
@@ -108,7 +112,34 @@ class Form extends Component
         if ($this->house) {
             $this->house->update($data);
         } else {
-            $this->block->houses()->create($data);
+            // A deactivated property is excluded from active-capacity
+            // counting — adding a new unit to one would let a landlord
+            // dodge their portfolio limit entirely for that unit. Checked
+            // before the transaction: this is a permanent state, not a
+            // contended one, so no lock is needed to read it.
+            if ($this->block->property->status !== 'active') {
+                $this->addError('house_number', 'This property is deactivated and cannot have new units added.');
+
+                return;
+            }
+
+            // Single-unit creation outside the Wizard's batch path — the
+            // same capacity gate, lock order (User before any other row),
+            // and atomic check-and-write pattern as
+            // PropertyProvisioningService::provision().
+            try {
+                DB::transaction(function () use ($data) {
+                    $landlordId = $this->block->property->landlord_id;
+                    User::where('id', $landlordId)->lockForUpdate()->first();
+                    app(LandlordCapacityService::class)->assertCanAddUnits($landlordId);
+
+                    $this->block->houses()->create($data);
+                });
+            } catch (CapacityExceededException $e) {
+                $this->addError('house_number', $e->getMessage());
+
+                return;
+            }
         }
 
         session()->flash('status', 'House saved.');

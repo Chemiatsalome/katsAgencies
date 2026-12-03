@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\Block;
 use App\Models\House;
 use App\Models\Property;
+use App\Models\User;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -39,6 +40,20 @@ class PropertyProvisioningService
     public function provision(array $propertyData, string $layout, int $blockCount, array $reviewUnits, array $blockNames = []): Property
     {
         return DB::transaction(function () use ($propertyData, $layout, $blockCount, $reviewUnits, $blockNames) {
+            // Lock the landlord's own User row before checking capacity, so a
+            // concurrent provision() (or downgrade, or any other
+            // capacity-affecting write) can never race this one into an
+            // inconsistent over-capacity state. Validates the WHOLE proposed
+            // batch (1 property + every unit in $reviewUnits) atomically
+            // before any row is written — a capacity failure must reject the
+            // entire operation, never create part of it.
+            User::where('id', $propertyData['landlord_id'])->lockForUpdate()->first();
+            app(LandlordCapacityService::class)->assertCanProvision(
+                (int) $propertyData['landlord_id'],
+                additionalProperties: 1,
+                additionalUnits: count($reviewUnits),
+            );
+
             $property = Property::create($propertyData + ['status' => 'active']);
 
             $blocks = $layout === 'blocks'

@@ -47,6 +47,7 @@ return Application::configure(basePath: dirname(__DIR__))
         // account as unavailable — that is correct, not a no-op bug.
         $schedule->command('utilities:retrieve-kplc-bills')->monthlyOn(5, '07:00')->timezone('Africa/Nairobi');
         $schedule->command('tenant-invitations:expire')->hourly();
+        $schedule->command('managers:expire-invitations')->hourly();
         $schedule->command('maintenance:generate-recurring-tasks')->dailyAt('06:00');
 
         // Phase 2 — Communication Centre / Subscription Management. None of

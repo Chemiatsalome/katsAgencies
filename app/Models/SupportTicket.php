@@ -17,7 +17,7 @@ use Spatie\Activitylog\Traits\LogsActivity;
  * path at all; a landlord's only recourse was the generic "contact support"
  * message EnsureAccountIsActive shows reactively.
  */
-#[Fillable(['landlord_id', 'category', 'subject', 'message', 'status', 'resolved_by', 'resolved_at'])]
+#[Fillable(['landlord_id', 'category', 'subject', 'message', 'status', 'is_priority', 'resolved_by', 'resolved_at'])]
 class SupportTicket extends Model
 {
     use LogsActivity;
@@ -29,8 +29,14 @@ class SupportTicket extends Model
     protected function casts(): array
     {
         return [
+            'is_priority' => 'boolean',
             'resolved_at' => 'datetime',
         ];
+    }
+
+    public function scopePriority(Builder $query): Builder
+    {
+        return $query->where('is_priority', true);
     }
 
     public function landlord(): BelongsTo

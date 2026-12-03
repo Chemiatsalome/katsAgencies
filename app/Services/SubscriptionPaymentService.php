@@ -2,13 +2,17 @@
 
 namespace App\Services;
 
+use App\Models\LandlordSubscription;
 use App\Models\MpesaTransaction;
 use App\Models\Setting;
+use App\Models\SubscriptionCoveragePeriod;
 use App\Models\SubscriptionPayment;
 use App\Models\SubscriptionPlan;
 use App\Models\User;
+use App\Support\Money;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use InvalidArgumentException;
 use RuntimeException;
 
@@ -41,6 +45,16 @@ use RuntimeException;
  */
 class SubscriptionPaymentService
 {
+    /**
+     * How long a request's quoted price/discount/entitlements stay honoured
+     * once requested (Correction 4) — a manual Paybill payment realistically
+     * needs more than a few hours' leeway between requesting and actually
+     * paying/submitting the code. Chosen, not derived from the spec, which
+     * does not name an exact figure.
+     */
+    private const QUOTATION_VALIDITY_HOURS = 72;
+
+
     // --- Independent product-level toggles (Stage 1-2 item 8) --------------
     // Separate from, and checked in addition to, PaymentGatewayService's own
     // shared gateway-level toggle. Neither implies the other.
@@ -243,6 +257,15 @@ class SubscriptionPaymentService
             throw new InvalidArgumentException('This plan is no longer available.');
         }
 
+        // Correction 5: Free has no payment lifecycle at all —
+        // SubscriptionService::activateFreeTier() is the only path onto
+        // it. Rejecting here prevents the zero-value-STK-push failure
+        // mode outright, rather than letting a $0 request limp through
+        // the payment pipeline.
+        if ($plan->tier?->key === 'free') {
+            throw new InvalidArgumentException('The Free plan activates directly — it does not go through a payment request.');
+        }
+
         // Only blocks a second request while one is still unpaid and
         // actionable ('pending_submission') — once a reference has been
         // submitted for admin review, that request is no longer something
@@ -262,6 +285,23 @@ class SubscriptionPaymentService
             throw new InvalidArgumentException('Subscription payments are not currently being accepted — please contact an administrator.');
         }
 
+        // The immutable purchase quotation (Correction 4) — resolved and
+        // persisted here, once, at request time. activateSubscriptionFor()
+        // reads these columns verbatim; it must never recompute entitlements
+        // from the live plan/tier at verification time, since either could
+        // have been edited in the meantime. Prefers the tier's immutable
+        // published revision over its own live columns, so a later revision
+        // publish can't retroactively change this already-quoted request.
+        $tier = $plan->tier;
+        $revision = $tier?->currentRevision;
+        $quotedLimits = $revision?->limits() ?? $tier?->limits();
+        $quotedFeatures = $revision?->features_snapshot ?? $tier?->features ?? [];
+
+        // No credit-ledger integration yet (Stage 8) — a fresh request
+        // always owes its full quoted price. upgradeNow() will be the first
+        // caller to pass a non-zero credit_applied.
+        $finalAmountPayable = Money::round((string) $plan->price);
+
         return SubscriptionPayment::create([
             'user_id' => $landlord->id,
             'subscription_plan_id' => $plan->id,
@@ -275,6 +315,18 @@ class SubscriptionPaymentService
             'gateway' => 'mpesa',
             'period_start' => $schedule['period_start'],
             'period_end' => $schedule['period_end'],
+            'quoted_plan_tier_id' => $tier?->id,
+            'quoted_plan_tier_revision_id' => $revision?->id,
+            'quoted_plan_name' => $plan->name,
+            'quoted_price' => $plan->price,
+            'quoted_discount_percent' => $plan->discount_percent,
+            'quoted_tier_limits' => $quotedLimits,
+            'quoted_features' => $quotedFeatures,
+            'quoted_period_start' => $schedule['period_start'],
+            'quoted_period_end' => $schedule['period_end'],
+            'credit_applied' => '0.00',
+            'final_amount_payable' => $finalAmountPayable,
+            'quotation_expires_at' => now()->addHours(self::QUOTATION_VALIDITY_HOURS),
         ]);
     }
 
@@ -378,42 +430,219 @@ class SubscriptionPaymentService
 
     /**
      * Shared by both verification paths (admin manual verify() above, and
-     * the STK auto-activation path below) — the one place a verified
-     * subscription_payments row actually extends/activates the landlord's
-     * LandlordSubscription row. Never called directly from outside this
-     * class; both callers have already locked and confirmed the row is
-     * genuinely 'verified' before reaching here.
+     * the STK auto-activation path below), and by retryHeldActivation()
+     * below — the one place a verified subscription_payments row actually
+     * extends/activates the landlord's LandlordSubscription row. Never
+     * called directly from outside this class; every caller has already
+     * confirmed the row is genuinely 'verified' before reaching here.
      *
-     * Re-runs computeSchedule() fresh rather than trusting whatever
-     * period_start/period_end were stored at request-creation time (Stage
-     * 3-9 item 6's fix) — time may have passed, and the landlord's own
-     * subscription state (or the platform's mode/enforcement date) may have
-     * changed since. The payment row is updated to match what was actually
-     * applied, so its receipt (and the admin/landlord history views) always
-     * show the real, final period, never a stale preview.
+     * Correction 4 + refinement: reads the quotation captured at REQUEST
+     * time (createPaymentRequest()) rather than recomputing from the live
+     * plan/tier — a plan/tier edit after the request must never change
+     * what this specific payment activates. Genuine confirmation of the
+     * payment itself (status='verified', set by the caller before this
+     * runs) is a separate concern from activation eligibility: if the
+     * quotation has since expired, or the landlord's portfolio no longer
+     * fits the quoted capacity, activation is HELD (activation_hold_reason
+     * set, activated_at left null) rather than the payment being rejected
+     * or its value lost — the verified payment record stands regardless,
+     * for an admin to resolve via retryHeldActivation() once the mismatch
+     * is cleared.
+     *
+     * Locks and re-checks activated_at itself so this is safe to call again
+     * for a previously-held payment (retryHeldActivation()) without risking
+     * a double activation.
      */
     private function activateSubscriptionFor(SubscriptionPayment $verified): void
     {
-        $landlord = $verified->user;
-        $plan = $verified->plan;
+        DB::transaction(function () use ($verified) {
+            $locked = SubscriptionPayment::where('id', $verified->id)->lockForUpdate()->first();
 
-        $schedule = $this->computeSchedule($landlord, $plan);
+            if (! $locked || $locked->activated_at !== null) {
+                return;
+            }
 
-        DB::transaction(function () use ($verified, $schedule) {
-            app(SubscriptionService::class)->statusFor($verified->user_id)->update([
-                'subscription_plan_id' => $verified->subscription_plan_id,
+            if ($locked->isQuotationExpired()) {
+                $locked->update(['activation_hold_reason' => 'quotation_expired']);
+                $this->notifyActivationHeld($locked, 'its price quotation expired before the payment could be applied');
+
+                return;
+            }
+
+            if (! $this->quotedCapacityFits($locked)) {
+                $locked->update(['activation_hold_reason' => 'capacity_exceeded']);
+                $this->notifyActivationHeld($locked, "your current portfolio no longer fits within the plan you purchased");
+
+                return;
+            }
+
+            $periodStart = $locked->quoted_period_start ?? $locked->period_start;
+            $periodEnd = $locked->quoted_period_end ?? $locked->period_end;
+
+            $subscription = app(SubscriptionService::class)->statusFor($locked->user_id);
+
+            // Correction 6 / Safeguard 7: an upgrade's supersession of the
+            // landlord's current/future already-paid coverage into credit
+            // is deferred until THIS point — a genuinely confirmed payment
+            // — never performed speculatively at upgradeNow() request time.
+            // A failed/cancelled upgrade payment therefore never touches
+            // the original coverage at all, since this code never runs for
+            // it. Computed fresh here (live state at confirmation time),
+            // not from a stale request-time preview.
+            if ($locked->is_upgrade) {
+                $this->supersedeAndCreditExistingCoverage($subscription, $locked);
+            }
+
+            if (Money::compare((string) $locked->credit_applied, '0') > 0) {
+                app(CreditLedgerService::class)->debit(
+                    $locked->user_id,
+                    (string) $locked->credit_applied,
+                    'upgrade',
+                    "upgrade_apply_credit:{$locked->id}",
+                    paymentId: $locked->id,
+                    description: "Applied to upgrade to {$locked->quoted_plan_name}",
+                    createdBy: $locked->verified_by,
+                );
+            }
+
+            $subscription->update([
+                'subscription_plan_id' => $locked->subscription_plan_id,
                 'status' => 'active',
-                'current_period_start' => $schedule['coverage_starts_at'],
-                'current_period_end' => $schedule['period_end'],
+                'current_period_start' => $periodStart,
+                'current_period_end' => $periodEnd,
                 'grace_period_ends_at' => null,
                 'activated_at' => now(),
             ]);
 
-            $verified->update([
-                'period_start' => $schedule['period_start'],
-                'period_end' => $schedule['period_end'],
+            SubscriptionCoveragePeriod::create([
+                'user_id' => $locked->user_id,
+                'landlord_subscription_id' => $subscription->id,
+                'subscription_payment_id' => $locked->id,
+                'plan_id' => $locked->subscription_plan_id,
+                'plan_tier_id' => $locked->quoted_plan_tier_id,
+                'plan_tier_revision_id' => $locked->quoted_plan_tier_revision_id,
+                'source' => $locked->is_upgrade ? 'upgrade' : 'purchase',
+                'period_start' => $periodStart,
+                'period_end' => $periodEnd,
+                // Full value of this period, not just the cash collected —
+                // an upgrade payment's credit_applied portion still counts
+                // toward what a LATER upgrade would prorate out of this
+                // period; recording only $locked->amount would silently
+                // lose that already-paid value.
+                'amount_paid' => Money::add((string) $locked->amount, (string) $locked->credit_applied),
+                'currency' => $locked->currency,
+                'plan_name_snapshot' => $locked->quoted_plan_name ?? $locked->plan?->name,
+                'price_snapshot' => $locked->quoted_price ?? $locked->amount,
+                'tier_limits_snapshot' => $locked->quoted_tier_limits !== null
+                    ? [...$locked->quoted_tier_limits, 'features' => $locked->quoted_features ?? []]
+                    : null,
+                'created_by' => $locked->verified_by,
+            ]);
+
+            $locked->update([
+                'period_start' => $periodStart,
+                'period_end' => $periodEnd,
+                'activated_at' => now(),
+                'activation_hold_reason' => null,
             ]);
         });
+    }
+
+    /**
+     * Whether this landlord's CURRENT portfolio usage still fits within
+     * THIS payment's quoted capacity — deliberately checked against the
+     * quote frozen on the payment, never the landlord's live/current
+     * entitlement (LandlordCapacityService::limits() would resolve the
+     * latter, which is the wrong question here). No quoted snapshot at all
+     * (a legacy row, or a custom enterprise plan with no tier) has nothing
+     * to check against, so it always fits.
+     */
+    private function quotedCapacityFits(SubscriptionPayment $payment): bool
+    {
+        $limits = $payment->quoted_tier_limits;
+
+        if (! $limits) {
+            return true;
+        }
+
+        $usage = app(LandlordCapacityService::class)->usage($payment->user_id);
+
+        $map = [
+            'properties_limit' => 'properties',
+            'units_limit' => 'units',
+            'team_seats_limit' => 'team_seats',
+            'tenancies_limit' => 'tenancies',
+        ];
+
+        foreach ($map as $limitKey => $usageKey) {
+            $limit = $limits[$limitKey] ?? null;
+
+            if ($limit !== null && $usage[$usageKey] > $limit) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private function notifyActivationHeld(SubscriptionPayment $payment, string $reasonPhrase): void
+    {
+        $payment->loadMissing('user');
+
+        if ($payment->user) {
+            app(NotificationService::class)->notify(
+                $payment->user,
+                'subscription_activation_held',
+                'Your Payment Was Received — Activation Pending Review',
+                "Your subscription payment was confirmed, but {$reasonPhrase}. An administrator will review and resolve this shortly; you have not lost this payment.",
+                ['in_app', 'email'],
+                $payment,
+            );
+        }
+
+        foreach (User::role('admin')->get() as $admin) {
+            app(NotificationService::class)->notify(
+                $admin,
+                'subscription_activation_held',
+                'Subscription Activation On Hold',
+                "{$payment->user?->name}'s confirmed payment ({$payment->reference}) could not be activated because {$reasonPhrase}. Review it under Subscriptions > Payments & Verification.",
+                ['in_app', 'email'],
+                $payment,
+            );
+        }
+    }
+
+    /**
+     * Admin-facing recovery path for a verified-but-held payment (Correction
+     * 4's "route it to the same recovery mechanism as advance-purchase
+     * review") — re-attempts activation once whatever caused the hold may
+     * have been resolved (e.g. the landlord reduced their portfolio back
+     * within the quoted capacity). A no-op, not an error, if the same
+     * condition still blocks it; activateSubscriptionFor() reports the
+     * outcome via the payment's own refreshed state, not a return value.
+     */
+    public function retryHeldActivation(SubscriptionPayment $payment, User $admin): void
+    {
+        if (! $admin->hasRole('admin')) {
+            throw new RuntimeException('Only an administrator can retry a held subscription activation.');
+        }
+
+        if ($payment->status !== 'verified' || $payment->activated_at !== null) {
+            throw new RuntimeException('This payment is not currently held awaiting activation.');
+        }
+
+        $this->activateSubscriptionFor($payment);
+    }
+
+    /** Verified payments genuinely confirmed but not yet activated — the admin-reviewable population Correction 4 requires. */
+    public function activationHeldPayments()
+    {
+        return SubscriptionPayment::verified()
+            ->whereNull('activated_at')
+            ->whereNotNull('activation_hold_reason')
+            ->with(['user', 'plan'])
+            ->latest('verified_at')
+            ->get();
     }
 
     public function reject(SubscriptionPayment $payment, string $reason, User $admin): SubscriptionPayment
@@ -569,5 +798,255 @@ class SubscriptionPaymentService
             ->with(['user', 'plan'])
             ->latest('verified_at')
             ->get();
+    }
+
+    // --- Upgrades (Stage 8, Correction 6) ----------------------------------
+
+    /**
+     * Preview of the credit an upgrade would generate RIGHT NOW, if
+     * actioned — the current open coverage period's unused value, prorated
+     * by days remaining, plus the FULL value of any future, not-yet-
+     * started, already-paid period. Purely a read: never writes anything,
+     * never supersedes anything. upgradeNow() recomputes this fresh at
+     * commit time rather than trusting a value computed earlier for
+     * display.
+     */
+    public function proratedCreditFor(User $landlord): string
+    {
+        $subscription = app(SubscriptionService::class)->statusFor($landlord->id);
+
+        return $this->previewSupersessionCredit($subscription);
+    }
+
+    private function previewSupersessionCredit($subscription): string
+    {
+        $credit = '0';
+        $current = $subscription->currentCoveragePeriod();
+
+        if ($current && $current->amount_paid !== null && $current->period_end) {
+            $totalDays = max(1, (int) $current->period_start->diffInDays($current->period_end));
+            $remainingDays = max(0, min($totalDays, (int) Carbon::today()->diffInDays($current->period_end)));
+
+            if ($remainingDays > 0) {
+                $fraction = Money::div((string) $remainingDays, (string) $totalDays);
+                $credit = Money::add($credit, Money::mul($fraction, (string) $current->amount_paid));
+            }
+        }
+
+        foreach ($subscription->coveragePeriods()->futureUnsuperseded()->get() as $period) {
+            if ($period->amount_paid !== null) {
+                $credit = Money::add($credit, (string) $period->amount_paid);
+            }
+        }
+
+        return Money::round($credit);
+    }
+
+    /**
+     * Converts the landlord's current (prorated) and future (full-value)
+     * already-paid coverage into ledger credit, marking each superseded —
+     * never deleted, always auditable. Called only from
+     * activateSubscriptionFor() for a payment flagged is_upgrade, i.e.
+     * only once that payment is genuinely confirmed (Correction 6 /
+     * Safeguard 7) — recomputes fresh from live state rather than reusing
+     * upgradeNow()'s own earlier preview, since real time may have passed
+     * between request and confirmation.
+     */
+    private function supersedeAndCreditExistingCoverage(LandlordSubscription $subscription, SubscriptionPayment $upgradePayment): void
+    {
+        $idempotencyKey = "upgrade_proration:{$upgradePayment->id}";
+
+        // Already applied (e.g. a retried activation) — never supersede twice.
+        if (\App\Models\SubscriptionCreditEntry::where('idempotency_key', $idempotencyKey)->exists()) {
+            return;
+        }
+
+        $credit = $this->previewSupersessionCredit($subscription);
+
+        $current = $subscription->currentCoveragePeriod();
+        if ($current) {
+            $current->update(['superseded_at' => now()]);
+        }
+
+        $subscription->coveragePeriods()->futureUnsuperseded()->get()->each(
+            fn (SubscriptionCoveragePeriod $period) => $period->update(['superseded_at' => now()])
+        );
+
+        if (Money::compare($credit, '0') > 0) {
+            app(CreditLedgerService::class)->credit(
+                $subscription->user_id,
+                $credit,
+                'upgrade_proration',
+                $idempotencyKey,
+                paymentId: $upgradePayment->id,
+                description: "Unused value from previous plan converted to credit for upgrade to {$upgradePayment->quoted_plan_name}",
+                createdBy: $upgradePayment->verified_by,
+            );
+        }
+    }
+
+    /**
+     * The landlord/admin-triggered "upgrade now" action — immediate tier
+     * switch, funded first by existing + newly-generated credit, with any
+     * shortfall collected via a normal payment request. If credit alone
+     * covers the full cost, everything (supersession, crediting, debiting,
+     * activation) happens here, now, in one transaction — nothing is
+     * deferred because nothing is still pending. If a payment is required
+     * for the remainder, supersession/crediting is deliberately NOT done
+     * here; it happens inside activateSubscriptionFor() once that payment
+     * is confirmed (see is_upgrade), so a failed/cancelled payment leaves
+     * the landlord's existing coverage completely untouched.
+     *
+     * @return array{payment: ?SubscriptionPayment, credit_applied: string, requires_payment: bool}
+     */
+    public function upgradeNow(User $landlord, SubscriptionPlan $newPlan, User $actor): array
+    {
+        return DB::transaction(function () use ($landlord, $newPlan, $actor) {
+            // Lock ordering per the capacity/financial-write convention
+            // used throughout — User row first, before any other write for
+            // this landlord — so a concurrent upgrade/downgrade for the
+            // same landlord can't interleave with this one.
+            User::where('id', $landlord->id)->lockForUpdate()->first();
+
+            $subscriptions = app(SubscriptionService::class);
+            $subscription = $subscriptions->statusFor($landlord->id);
+
+            if ($subscription->hasPendingPlanChange()) {
+                throw new InvalidArgumentException('A plan change is already scheduled for this subscription — cancel it before starting a new upgrade.');
+            }
+
+            $ledger = app(CreditLedgerService::class);
+            $existingBalance = $ledger->balance($landlord->id);
+            $previewProration = $this->previewSupersessionCredit($subscription);
+
+            $tier = $newPlan->tier;
+            $revision = $tier?->currentRevision;
+            $quotedLimits = $revision?->limits() ?? $tier?->limits();
+            $quotedFeatures = $revision?->features_snapshot ?? $tier?->features ?? [];
+
+            $cost = Money::round((string) $newPlan->price);
+            $availableNow = Money::add($existingBalance, $previewProration);
+
+            // Deliberately NOT computeSchedule() — that method stacks a new
+            // period after an existing open one (the renewal/advance-
+            // purchase idiom). An upgrade replaces the current period
+            // outright, effective today, which is exactly what
+            // supersedeAndCreditExistingCoverage[ForUpgradeNow]() assumes
+            // when it marks the old period(s) superseded.
+            if (Money::compare($availableNow, $cost) >= 0) {
+                // Fully covered — nothing need wait for a payment, so do
+                // the whole thing now: realize the proration as real
+                // credit, debit the cost, activate immediately.
+                $this->supersedeAndCreditExistingCoverageForUpgradeNow($subscription, $landlord, $newPlan);
+
+                $creditEntryKey = 'upgrade_apply_credit:now:'.Str::uuid();
+                $ledger->debit($landlord->id, $cost, 'upgrade', $creditEntryKey, description: "Applied to upgrade to {$newPlan->name}", createdBy: $actor->id);
+
+                $periodStart = Carbon::today();
+                $periodEnd = $this->addCalendarMonths($periodStart, $newPlan->periodMonths());
+
+                $subscription->update([
+                    'subscription_plan_id' => $newPlan->id,
+                    'status' => 'active',
+                    'current_period_start' => $periodStart,
+                    'current_period_end' => $periodEnd,
+                    'grace_period_ends_at' => null,
+                    'activated_at' => now(),
+                ]);
+
+                SubscriptionCoveragePeriod::create([
+                    'user_id' => $landlord->id,
+                    'landlord_subscription_id' => $subscription->id,
+                    'subscription_payment_id' => null,
+                    'plan_id' => $newPlan->id,
+                    'plan_tier_id' => $tier?->id,
+                    'plan_tier_revision_id' => $revision?->id,
+                    'source' => 'upgrade',
+                    'period_start' => $periodStart,
+                    'period_end' => $periodEnd,
+                    'amount_paid' => $cost,
+                    'currency' => $newPlan->currency,
+                    'plan_name_snapshot' => $newPlan->name,
+                    'price_snapshot' => $newPlan->price,
+                    'tier_limits_snapshot' => $quotedLimits !== null ? [...$quotedLimits, 'features' => $quotedFeatures] : null,
+                    'created_by' => $actor->id,
+                ]);
+
+                return ['payment' => null, 'credit_applied' => $cost, 'requires_payment' => false];
+            }
+
+            // Credit alone isn't enough — only the EXISTING, already-
+            // realized balance is applied to the quote; the not-yet-
+            // realized proration is left untouched until this payment is
+            // actually confirmed (is_upgrade below).
+            $creditApplied = Money::floorAtZero($existingBalance);
+            $creditApplied = Money::compare($creditApplied, $cost) > 0 ? $cost : $creditApplied;
+            $remainingDue = Money::floorAtZero(Money::sub($cost, $creditApplied));
+
+            $periodStart = Carbon::today();
+            $periodEnd = $this->addCalendarMonths($periodStart, $newPlan->periodMonths());
+
+            $payment = SubscriptionPayment::create([
+                'user_id' => $landlord->id,
+                'subscription_plan_id' => $newPlan->id,
+                'reference' => $this->generateReference(),
+                'amount' => $remainingDue,
+                'currency' => $newPlan->currency,
+                'status' => 'pending_submission',
+                'payment_method' => 'mpesa_manual',
+                'gateway' => 'mpesa',
+                'period_start' => $periodStart,
+                'period_end' => $periodEnd,
+                'quoted_plan_tier_id' => $tier?->id,
+                'quoted_plan_tier_revision_id' => $revision?->id,
+                'quoted_plan_name' => $newPlan->name,
+                'quoted_price' => $newPlan->price,
+                'quoted_discount_percent' => $newPlan->discount_percent,
+                'quoted_tier_limits' => $quotedLimits,
+                'quoted_features' => $quotedFeatures,
+                'quoted_period_start' => $periodStart,
+                'quoted_period_end' => $periodEnd,
+                'credit_applied' => $creditApplied,
+                'final_amount_payable' => $remainingDue,
+                'quotation_expires_at' => now()->addHours(self::QUOTATION_VALIDITY_HOURS),
+                'is_upgrade' => true,
+            ]);
+
+            return ['payment' => $payment, 'credit_applied' => $creditApplied, 'requires_payment' => true];
+        });
+    }
+
+    /**
+     * Same supersession as supersedeAndCreditExistingCoverage(), for the
+     * "fully covered by credit, activate immediately" branch of
+     * upgradeNow() — no SubscriptionPayment row exists yet to key the
+     * idempotency off, so a UUID-based key is used instead (this branch
+     * runs exactly once, synchronously, inside upgradeNow()'s own
+     * transaction — there is no retried-callback scenario to guard against
+     * here the way there is for the payment-confirmation path).
+     */
+    private function supersedeAndCreditExistingCoverageForUpgradeNow($subscription, User $landlord, SubscriptionPlan $newPlan): void
+    {
+        $credit = $this->previewSupersessionCredit($subscription);
+
+        $current = $subscription->currentCoveragePeriod();
+        if ($current) {
+            $current->update(['superseded_at' => now()]);
+        }
+
+        $subscription->coveragePeriods()->futureUnsuperseded()->get()->each(
+            fn (SubscriptionCoveragePeriod $period) => $period->update(['superseded_at' => now()])
+        );
+
+        if (Money::compare($credit, '0') > 0) {
+            app(CreditLedgerService::class)->credit(
+                $landlord->id,
+                $credit,
+                'upgrade_proration',
+                'upgrade_proration:now:'.Str::uuid(),
+                description: "Unused value from previous plan converted to credit for upgrade to {$newPlan->name}",
+                createdBy: $landlord->id,
+            );
+        }
     }
 }

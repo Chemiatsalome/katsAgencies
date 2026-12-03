@@ -7,6 +7,7 @@ use App\Models\SupportTicketReply;
 use App\Models\User;
 use InvalidArgumentException;
 
+
 /**
  * The landlord → admin escalation workflow that didn't exist anywhere in
  * the app — a landlord's only recourse on a payment/billing/technical/
@@ -25,12 +26,20 @@ class SupportTicketService
             throw new InvalidArgumentException('Invalid ticket category.');
         }
 
+        // Additive classification, stamped once at creation — never
+        // re-evaluated retroactively against a later tier change, and
+        // never a gate on submitting a ticket at all (see
+        // FeatureEntitlementService's tierGateableLabels() docblock on
+        // support.priority).
+        $isPriority = app(FeatureEntitlementService::class)->hasFeature('support.priority', $landlord->id);
+
         $ticket = SupportTicket::create([
             'landlord_id' => $landlord->id,
             'category' => $category,
             'subject' => $subject,
             'message' => $message,
             'status' => 'open',
+            'is_priority' => $isPriority,
         ]);
 
         foreach (User::role('admin')->get() as $admin) {

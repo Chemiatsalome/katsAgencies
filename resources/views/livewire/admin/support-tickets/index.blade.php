@@ -11,13 +11,17 @@
         <div class="bg-white shadow-sm rounded-lg border border-brand-border flex h-[75vh] max-h-[820px] min-h-[480px] overflow-hidden">
             {{-- Conversation list — every landlord's tickets, not just one --}}
             <div class="w-full sm:w-80 shrink-0 border-r border-brand-border flex flex-col {{ $selectedTicket ? 'hidden sm:flex' : 'flex' }}">
-                <div class="p-3 border-b border-brand-border">
+                <div class="p-3 border-b border-brand-border space-y-2">
                     <select wire:model.live="status" class="w-full rounded-md border-gray-300 text-xs">
                         <option value="all">All landlords · All statuses</option>
                         <option value="open">Open</option>
                         <option value="in_progress">In progress</option>
                         <option value="resolved">Resolved</option>
                     </select>
+                    <label class="flex items-center gap-1.5 text-xs text-brand-slate">
+                        <input type="checkbox" wire:model.live="priorityOnly" class="rounded border-gray-300">
+                        Priority-eligible only
+                    </label>
                 </div>
 
                 <div class="flex-1 overflow-y-auto divide-y divide-gray-100">
@@ -33,7 +37,12 @@
                             class="w-full text-left px-4 py-3 hover:bg-gray-50 transition-colors {{ $selectedTicket?->id === $ticket->id ? 'bg-navy-light/40' : '' }}"
                         >
                             <div class="flex items-center justify-between gap-2">
-                                <span class="text-sm font-medium text-charcoal truncate">{{ $ticket->landlord?->name ?? 'Unknown landlord' }}</span>
+                                <span class="text-sm font-medium text-charcoal truncate flex items-center gap-1.5">
+                                    @if ($ticket->is_priority)
+                                        <span class="shrink-0 rounded-full bg-amber-100 text-amber-700 text-[10px] font-semibold px-1.5 py-0.5">Priority</span>
+                                    @endif
+                                    {{ $ticket->landlord?->name ?? 'Unknown landlord' }}
+                                </span>
                                 <x-status-badge :status="$ticket->status" />
                             </div>
                             <p class="text-xs text-charcoal/80 truncate mt-0.5">{{ $ticket->subject }}</p>

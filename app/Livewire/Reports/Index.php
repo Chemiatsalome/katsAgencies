@@ -2,6 +2,7 @@
 
 namespace App\Livewire\Reports;
 
+use App\Services\FeatureEntitlementService;
 use App\Services\ReportService;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Pagination\LengthAwarePaginator;
@@ -36,6 +37,17 @@ class Index extends Component
     // into thinking they changed what they're looking at.
     public const DATE_FILTERABLE_TYPES = ['rent_collection', 'income', 'expenses', 'maintenance_cost', 'payment_history'];
 
+    /**
+     * The subset of ReportService::available() gated behind
+     * 'reports.advanced' (Basic+, see FeatureEntitlementService) — the
+     * cross-period/analytical reports, as opposed to the straightforward
+     * transaction listings every tier gets. This page itself (unlike
+     * Analytics\Performance.php) is never fully gated — only these report
+     * types are, both in the type selector offered and in what build()
+     * will actually generate.
+     */
+    public const ADVANCED_TYPES = ['cash_flow', 'property_performance', 'occupancy', 'vacancy', 'maintenance_cost'];
+
     public function mount(): void
     {
         // No manager permission unlocks this page — financial reports stay
@@ -47,8 +59,29 @@ class Index extends Component
         }
     }
 
+    private function advancedReportsRestricted(): bool
+    {
+        return app(FeatureEntitlementService::class)->isRestricted('reports.advanced', Auth::id());
+    }
+
+    /**
+     * Backend enforcement, not just hiding the option in available() below
+     * — $type is a public Livewire property, settable by a direct request
+     * regardless of what the dropdown offered. Falls back to the universal
+     * default rather than erroring, since this can legitimately happen
+     * right after a downgrade takes effect under a type the URL still names.
+     */
+    public function updatedType(): void
+    {
+        if (in_array($this->type, self::ADVANCED_TYPES, true) && $this->advancedReportsRestricted()) {
+            $this->type = 'rent_collection';
+        }
+    }
+
     private function build(): array
     {
+        $this->updatedType();
+
         return app(ReportService::class)->generate($this->type, Auth::id(), [
             'year' => (int) $this->year,
             'month' => $this->month !== '' ? (int) $this->month : null,
@@ -85,7 +118,13 @@ class Index extends Component
 
     private function available(): array
     {
-        return app(ReportService::class)->available();
+        $types = app(ReportService::class)->available();
+
+        if ($this->advancedReportsRestricted()) {
+            $types = array_diff_key($types, array_flip(self::ADVANCED_TYPES));
+        }
+
+        return $types;
     }
 
     public function render()

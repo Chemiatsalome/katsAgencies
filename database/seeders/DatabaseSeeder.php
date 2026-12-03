@@ -23,6 +23,7 @@ class DatabaseSeeder extends Seeder
             UserSeeder::class,
             FinanceCategorySeeder::class,
             LegalDocumentSeeder::class,
+            PlanTierSeeder::class,
         ]);
 
         // Demo portfolio/tenant data only — phpunit.xml forces APP_ENV=testing

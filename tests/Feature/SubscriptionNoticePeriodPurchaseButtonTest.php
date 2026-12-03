@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Livewire\Admin\Announcements\Index as AdminAnnouncementsIndex;
 use App\Livewire\Landlord\Subscription\Index as LandlordSubscriptionIndex;
+use App\Models\PlanTier;
 use App\Models\Setting;
 use App\Models\SubscriptionPlan;
 use App\Models\User;
@@ -33,6 +34,20 @@ class SubscriptionNoticePeriodPurchaseButtonTest extends TestCase
 {
     use RefreshDatabase;
 
+    /**
+     * The redesigned page groups cards by PlanTier — an untiered ad-hoc
+     * plan never renders at all. Growth (not Basic): the seeded landlord's
+     * portfolio (28 units) exceeds Basic's 25-unit cap, which would show
+     * "Upgrade Required" instead of the advance-payment action these tests
+     * are actually about.
+     */
+    private function tieredPlan(): SubscriptionPlan
+    {
+        $tier = PlanTier::where('key', 'growth')->firstOrFail();
+
+        return SubscriptionPlan::where('plan_tier_id', $tier->id)->where('billing_period', 'monthly')->firstOrFail();
+    }
+
     private function publishNotice(User $admin): void
     {
         $announcement = app(AnnouncementService::class)->createDraft([
@@ -51,16 +66,16 @@ class SubscriptionNoticePeriodPurchaseButtonTest extends TestCase
         $this->seed();
         $admin = User::role('admin')->firstOrFail();
         $landlord = User::role('landlord')->firstOrFail();
-        SubscriptionPlan::create(['name' => 'Basic', 'billing_period' => 'monthly', 'price' => 1000, 'currency' => 'KES', 'is_active' => true]);
+        $this->tieredPlan();
         $this->publishNotice($admin);
 
         $this->assertFalse(app(SubscriptionPaymentService::class)->advancePaymentsEnabled());
 
         Livewire::actingAs($landlord)->test(LandlordSubscriptionIndex::class)
             ->assertSee('Free access — notice period')
-            ->assertSee('Basic')
-            ->assertSee('Advance payment is not yet available')
-            ->assertDontSee('Subscribe Now');
+            ->set('activeTab', 'plans')
+            ->assertSee('Growth')
+            ->assertSee('Advance payment is not yet available');
     }
 
     public function test_notice_period_shows_a_working_subscribe_button_once_advance_payments_are_enabled(): void
@@ -69,7 +84,7 @@ class SubscriptionNoticePeriodPurchaseButtonTest extends TestCase
         $this->seed();
         $admin = User::role('admin')->firstOrFail();
         $landlord = User::role('landlord')->firstOrFail();
-        $plan = SubscriptionPlan::create(['name' => 'Basic', 'billing_period' => 'monthly', 'price' => 1000, 'currency' => 'KES', 'is_active' => true]);
+        $plan = $this->tieredPlan();
         $this->publishNotice($admin);
 
         app(SubscriptionPaymentService::class)->setAdvancePaymentsEnabled(true);
@@ -77,7 +92,8 @@ class SubscriptionNoticePeriodPurchaseButtonTest extends TestCase
         Setting::set('mpesa_shortcode_type', 'paybill');
 
         Livewire::actingAs($landlord)->test(LandlordSubscriptionIndex::class)
-            ->assertSee('Subscribe Now')
+            ->set('activeTab', 'plans')
+            ->assertSee('Subscribe in Advance')
             ->assertDontSee('Advance payment is not yet available')
             ->call('selectPlan', $plan->id)
             ->assertSee('Checkout Summary')

@@ -2,6 +2,7 @@
 
 namespace App\Livewire\Properties;
 
+use App\Exceptions\CapacityExceededException;
 use App\Models\House;
 use App\Models\LandlordSetting;
 use App\Models\LegalDocument;
@@ -579,47 +580,54 @@ class Wizard extends Component
         // A property and its property-listing Terms acceptance must succeed
         // or fail together — never a property with no acceptance record, or
         // an acceptance recorded against a property that was never created.
-        $property = DB::transaction(function () use ($houseReviewUnits, $photoPath, $currentTerms) {
-            $property = app(PropertyProvisioningService::class)->provision(
-                [
-                    'landlord_id' => $this->landlord_id,
-                    'name' => $this->name,
-                    'type' => $this->type,
-                    'address' => $this->address ?: null,
-                    'latitude' => $this->latitude,
-                    'longitude' => $this->longitude,
-                    'photo_path' => $photoPath,
-                ],
-                $this->layout,
-                $this->block_count,
-                $houseReviewUnits,
-                $this->layout === 'blocks' ? $this->blockLabels() : [],
-            );
+        try {
+            $property = DB::transaction(function () use ($houseReviewUnits, $photoPath, $currentTerms) {
+                $property = app(PropertyProvisioningService::class)->provision(
+                    [
+                        'landlord_id' => $this->landlord_id,
+                        'name' => $this->name,
+                        'type' => $this->type,
+                        'address' => $this->address ?: null,
+                        'latitude' => $this->latitude,
+                        'longitude' => $this->longitude,
+                        'photo_path' => $photoPath,
+                    ],
+                    $this->layout,
+                    $this->block_count,
+                    $houseReviewUnits,
+                    $this->layout === 'blocks' ? $this->blockLabels() : [],
+                );
 
-            // Uses the original (unmapped) reviewUnits — this is the only
-            // place the true 'landlord_managed' choice, and which houses
-            // still count as 'shared' after any per-row review edits,
-            // survives to.
-            app(PropertyUtilityProvisioningService::class)->provisionFromReviewUnits(
-                $property,
-                $this->reviewUnits,
-                Auth::id(),
-            );
+                // Uses the original (unmapped) reviewUnits — this is the only
+                // place the true 'landlord_managed' choice, and which houses
+                // still count as 'shared' after any per-row review edits,
+                // survives to.
+                app(PropertyUtilityProvisioningService::class)->provisionFromReviewUnits(
+                    $property,
+                    $this->reviewUnits,
+                    Auth::id(),
+                );
 
-            TermsAcceptance::create([
-                'user_id' => Auth::id(),
-                'legal_document_id' => $currentTerms->id,
-                'context' => TermsAcceptance::CONTEXT_PROPERTY_LISTING,
-                'property_id' => $property->id,
-                'listing_initiated_at' => $this->listingInitiatedAt,
-                'version' => $currentTerms->version,
-                'accepted_at' => now(),
-                'ip_address' => request()->ip(),
-                'user_agent' => request()->userAgent(),
-            ]);
+                TermsAcceptance::create([
+                    'user_id' => Auth::id(),
+                    'legal_document_id' => $currentTerms->id,
+                    'context' => TermsAcceptance::CONTEXT_PROPERTY_LISTING,
+                    'property_id' => $property->id,
+                    'listing_initiated_at' => $this->listingInitiatedAt,
+                    'version' => $currentTerms->version,
+                    'accepted_at' => now(),
+                    'ip_address' => request()->ip(),
+                    'user_agent' => request()->userAgent(),
+                ]);
 
-            return $property;
-        });
+                return $property;
+            });
+        } catch (CapacityExceededException $e) {
+            $this->submitting = false;
+            $this->addError('reviewUnits', $e->getMessage());
+
+            return;
+        }
 
         // The "just onboarded" signal travels as a query param on the
         // destination URL, not a session flash — Livewire's component

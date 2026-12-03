@@ -4,7 +4,12 @@ namespace App\Services;
 
 use App\Models\Announcement;
 use App\Models\LandlordSubscription;
+use App\Models\PlanTier;
 use App\Models\Setting;
+use App\Models\SubscriptionCoveragePeriod;
+use App\Models\SubscriptionEntitlementOverride;
+use App\Models\SubscriptionExemptionHistory;
+use App\Models\SubscriptionPayment;
 use App\Models\SubscriptionPlan;
 use App\Models\User;
 use Illuminate\Support\Carbon;
@@ -185,6 +190,94 @@ class SubscriptionService
         return LandlordSubscription::firstOrCreate(['user_id' => $landlordId]);
     }
 
+    // --- Free tier activation (Correction 5) -------------------------------
+
+    /**
+     * Whether $landlordId's CURRENT portfolio usage fits within Free's
+     * capacity (1 property / 3 units / 0 team seats) — the only gate on
+     * self-service Free activation. Shared by activateFreeTier() (to
+     * enforce it) and effectiveStatusFor() (to explain, for an expired
+     * landlord over Free's capacity, why Free isn't being offered as a
+     * fallback — applyExpiryAndGrace() never auto-assigns Free, so an
+     * over-capacity expired landlord just stays 'expired' until they
+     * either shrink their portfolio or buy a paid plan).
+     */
+    public function canActivateFreeTier(int $landlordId): bool
+    {
+        $free = PlanTier::where('key', 'free')->first();
+
+        if (! $free) {
+            return false;
+        }
+
+        $usage = app(LandlordCapacityService::class)->usage($landlordId);
+        $limits = $free->currentRevision?->limits() ?? $free->limits();
+
+        foreach (['properties_limit' => 'properties', 'units_limit' => 'units', 'team_seats_limit' => 'team_seats'] as $limitKey => $usageKey) {
+            $limit = $limits[$limitKey] ?? null;
+
+            if ($limit !== null && ($usage[$usageKey] ?? 0) > $limit) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * The ONLY path that ever puts a landlord on Free (Correction 5) — no
+     * SubscriptionPayment row at all (Free has no payment lifecycle, and
+     * SubscriptionPaymentService::createPaymentRequest() explicitly
+     * refuses to create one for the Free SKU). Indefinite: current_period_end
+     * stays null, so Free never lapses by time the way a paid plan does.
+     * One SubscriptionCoveragePeriod row is still created (amount_paid=0)
+     * purely for audit/history consistency with every other activation.
+     */
+    public function activateFreeTier(User $landlord, User $actor): LandlordSubscription
+    {
+        if (! $this->canActivateFreeTier($landlord->id)) {
+            throw new InvalidArgumentException("Your current portfolio usage exceeds Free's capacity. Choose a paid plan, or reduce your portfolio first.");
+        }
+
+        $free = PlanTier::where('key', 'free')->firstOrFail();
+        $freePlan = SubscriptionPlan::where('plan_tier_id', $free->id)->where('billing_period', 'monthly')->firstOrFail();
+        $revision = $free->currentRevision;
+
+        return DB::transaction(function () use ($landlord, $actor, $free, $freePlan, $revision) {
+            User::where('id', $landlord->id)->lockForUpdate()->first();
+
+            $subscription = $this->statusFor($landlord->id);
+
+            $subscription->update([
+                'subscription_plan_id' => $freePlan->id,
+                'status' => 'active',
+                'current_period_start' => Carbon::today(),
+                'current_period_end' => null,
+                'grace_period_ends_at' => null,
+            ]);
+
+            SubscriptionCoveragePeriod::create([
+                'user_id' => $landlord->id,
+                'landlord_subscription_id' => $subscription->id,
+                'subscription_payment_id' => null,
+                'plan_id' => $freePlan->id,
+                'plan_tier_id' => $free->id,
+                'plan_tier_revision_id' => $revision?->id,
+                'source' => 'purchase',
+                'period_start' => Carbon::today(),
+                'period_end' => null,
+                'amount_paid' => '0.00',
+                'currency' => $freePlan->currency,
+                'plan_name_snapshot' => $freePlan->name,
+                'price_snapshot' => '0.00',
+                'tier_limits_snapshot' => [...($revision?->limits() ?? $free->limits()), 'features' => $revision?->features_snapshot ?? $free->features ?? []],
+                'created_by' => $actor->id,
+            ]);
+
+            return $subscription->refresh();
+        });
+    }
+
     /**
      * Admin grants a complimentary/exempt subscription. $startsAt/$endsAt
      * are both optional and independent: no start = effective immediately;
@@ -196,6 +289,14 @@ class SubscriptionService
      * actually arrives. Notifies the landlord through the existing
      * notification infrastructure unless suppressed (tests, or a caller
      * that will notify separately).
+     *
+     * Correction 9/10: $entitlementBasis optionally records WHICH tier's
+     * capacity/features apply while exempt, as an exemption_basis
+     * SubscriptionEntitlementOverride row (FeatureEntitlementService::
+     * resolveBase() reads it) — not a column on landlord_subscriptions
+     * directly, so it's historyable/revocable like every other override.
+     * Omitting it leaves the exemption on Free's limits (the safe
+     * default resolveBase() already falls back to).
      */
     public function grantExemption(
         int $landlordId,
@@ -205,8 +306,9 @@ class SubscriptionService
         ?Carbon $startsAt = null,
         ?Carbon $endsAt = null,
         bool $notify = true,
+        ?PlanTier $entitlementBasis = null,
     ): LandlordSubscription {
-        $subscription = DB::transaction(function () use ($landlordId, $reason, $admin, $reasonCategory, $startsAt, $endsAt) {
+        $subscription = DB::transaction(function () use ($landlordId, $reason, $admin, $reasonCategory, $startsAt, $endsAt, $entitlementBasis) {
             $subscription = $this->statusFor($landlordId);
 
             $subscription->update([
@@ -219,6 +321,23 @@ class SubscriptionService
                 'exempted_by' => $admin->id,
                 'exempted_at' => now(),
             ]);
+
+            $override = null;
+
+            if ($entitlementBasis) {
+                $override = SubscriptionEntitlementOverride::create([
+                    'user_id' => $landlordId,
+                    'type' => SubscriptionEntitlementOverride::TYPE_EXEMPTION_BASIS,
+                    'payload' => ['plan_tier_id' => $entitlementBasis->id],
+                    'starts_at' => $startsAt,
+                    'ends_at' => $endsAt,
+                    'reason' => $reason,
+                    'reason_category' => $reasonCategory,
+                    'created_by' => $admin->id,
+                ]);
+            }
+
+            $this->recordExemptionHistory($landlordId, 'granted', $admin, $reason, $reasonCategory, $startsAt, $endsAt, $entitlementBasis?->id, $override?->id);
 
             return $subscription->refresh();
         });
@@ -254,12 +373,31 @@ class SubscriptionService
                 'exempted_at' => now(),
             ]);
 
+            $this->recordExemptionHistory($landlordId, 'modified', $admin, $reason, $reasonCategory, $startsAt, $endsAt);
+
             return $subscription->refresh();
         });
 
         $this->notifyExemptionChange($subscription, 'modified');
 
         return $subscription;
+    }
+
+    /** Append-only audit row for every grant/modify/revoke of the payment exemption, and (via $overrideId) every override create/revoke. */
+    private function recordExemptionHistory(int $landlordId, string $action, ?User $admin, ?string $reason = null, ?string $reasonCategory = null, ?Carbon $startsAt = null, ?Carbon $endsAt = null, ?int $planTierId = null, ?int $overrideId = null): void
+    {
+        SubscriptionExemptionHistory::create([
+            'user_id' => $landlordId,
+            'action' => $action,
+            'override_id' => $overrideId,
+            'plan_tier_id' => $planTierId,
+            'starts_at' => $startsAt,
+            'ends_at' => $endsAt,
+            'reason' => $reason,
+            'reason_category' => $reasonCategory,
+            'performed_by' => $admin?->id,
+            'performed_at' => now(),
+        ]);
     }
 
     /**
@@ -361,13 +499,26 @@ class SubscriptionService
      * one-time correction of records this already produced. Wrapped in a
      * transaction (two writes to the same row) for atomicity.
      */
-    public function revokeExemption(int $landlordId): LandlordSubscription
+    public function revokeExemption(int $landlordId, ?User $admin = null): LandlordSubscription
     {
-        $subscription = DB::transaction(function () use ($landlordId) {
+        $subscription = DB::transaction(function () use ($landlordId, $admin) {
             $subscription = $this->statusFor($landlordId);
             $subscription->update(['is_exempt' => false, 'exemption_starts_at' => null, 'exemption_ends_at' => null]);
             $subscription->refresh();
             $subscription->update(['status' => $subscription->hasCurrentEntitlement() ? 'active' : 'inactive']);
+
+            // The exemption_basis override (if any) is specific to THIS
+            // exemption — revoking the exemption revokes its basis too,
+            // rather than leaving an orphaned override that would silently
+            // apply again if the landlord were ever re-exempted without a
+            // fresh basis being chosen.
+            SubscriptionEntitlementOverride::where('user_id', $landlordId)
+                ->ofType(SubscriptionEntitlementOverride::TYPE_EXEMPTION_BASIS)
+                ->notRevoked()
+                ->get()
+                ->each(fn (SubscriptionEntitlementOverride $o) => $o->update(['revoked_at' => now(), 'revoked_by' => $admin?->id]));
+
+            $this->recordExemptionHistory($landlordId, 'revoked', $admin);
 
             return $subscription->refresh();
         });
@@ -375,6 +526,58 @@ class SubscriptionService
         $this->notifyExemptionChange($subscription, 'revoked');
 
         return $subscription;
+    }
+
+    // --- Standalone overrides (Correction 9/10) ---------------------------
+    // Capacity/feature overrides are independent of whether a payment
+    // exemption exists at all — e.g. "+1 extra property for this Basic
+    // landlord" granted on its own, with no exemption involved.
+
+    /** @param array<string, int> $deltas e.g. ['properties' => 1] — additive; a null (unlimited) limit stays unlimited regardless. */
+    public function grantCapacityOverride(int $landlordId, array $deltas, string $reason, User $admin, ?string $reasonCategory = null, ?Carbon $startsAt = null, ?Carbon $endsAt = null): SubscriptionEntitlementOverride
+    {
+        return $this->grantOverride($landlordId, SubscriptionEntitlementOverride::TYPE_CAPACITY, $deltas, $reason, $admin, $reasonCategory, $startsAt, $endsAt);
+    }
+
+    public function grantFeatureOverride(int $landlordId, string $featureKey, string $reason, User $admin, ?string $reasonCategory = null, ?Carbon $startsAt = null, ?Carbon $endsAt = null): SubscriptionEntitlementOverride
+    {
+        return $this->grantOverride($landlordId, SubscriptionEntitlementOverride::TYPE_FEATURE, ['key' => $featureKey], $reason, $admin, $reasonCategory, $startsAt, $endsAt);
+    }
+
+    private function grantOverride(int $landlordId, string $type, array $payload, string $reason, User $admin, ?string $reasonCategory, ?Carbon $startsAt, ?Carbon $endsAt): SubscriptionEntitlementOverride
+    {
+        return DB::transaction(function () use ($landlordId, $type, $payload, $reason, $admin, $reasonCategory, $startsAt, $endsAt) {
+            $override = SubscriptionEntitlementOverride::create([
+                'user_id' => $landlordId,
+                'type' => $type,
+                'payload' => $payload,
+                'starts_at' => $startsAt,
+                'ends_at' => $endsAt,
+                'reason' => $reason,
+                'reason_category' => $reasonCategory,
+                'created_by' => $admin->id,
+            ]);
+
+            $this->recordExemptionHistory($landlordId, 'granted', $admin, $reason, $reasonCategory, $startsAt, $endsAt, null, $override->id);
+
+            return $override;
+        });
+    }
+
+    /** Soft revoke (never deleted) — same accountability trail as revokeExemption(). */
+    public function revokeOverride(int $overrideId, User $admin): SubscriptionEntitlementOverride
+    {
+        return DB::transaction(function () use ($overrideId, $admin) {
+            $override = SubscriptionEntitlementOverride::findOrFail($overrideId);
+
+            abort_if($override->isRevoked(), 404, 'This override has already been revoked.');
+
+            $override->update(['revoked_at' => now(), 'revoked_by' => $admin->id]);
+
+            $this->recordExemptionHistory($override->user_id, 'revoked', $admin, $override->reason, $override->reason_category, $override->starts_at, $override->ends_at, null, $override->id);
+
+            return $override->refresh();
+        });
     }
 
     /**
@@ -488,6 +691,194 @@ class SubscriptionService
             });
 
         return ['entered_grace' => $enteredGrace, 'expired' => $expired];
+    }
+
+    // --- Scheduled downgrades / billing-period changes (Correction 8) ----
+
+    /**
+     * Schedules a downgrade to $newPlan — never immediate (unlike
+     * upgradeNow(), which is funded by credit/payment right now; a
+     * downgrade never forfeits coverage the landlord already paid for).
+     * Takes effect only once the CURRENTLY paid period actually runs out,
+     * and is a pointer change only: no payment is collected and no
+     * SubscriptionCoveragePeriod is created here, since nothing new has
+     * been purchased — this only decides what plan the landlord resumes
+     * on next time they actually pay. (During grace, or for a landlord
+     * with no coverage at all, "effective" is simply today — there's no
+     * remaining paid value to protect.)
+     */
+    public function scheduleDowngrade(int $landlordId, SubscriptionPlan $newPlan, User $actor): LandlordSubscription
+    {
+        return $this->schedulePlanChange($landlordId, $newPlan, 'downgrade', $actor);
+    }
+
+    /** Same mechanics as scheduleDowngrade(), for a same-tier billing-period change (e.g. monthly -> annual) that a landlord wants to take effect at their next renewal rather than paying for a second, overlapping period right now. */
+    public function schedulePeriodChange(int $landlordId, SubscriptionPlan $newPlan, User $actor): LandlordSubscription
+    {
+        return $this->schedulePlanChange($landlordId, $newPlan, 'billing_period_change', $actor);
+    }
+
+    private function schedulePlanChange(int $landlordId, SubscriptionPlan $newPlan, string $changeType, User $actor): LandlordSubscription
+    {
+        $subscription = $this->statusFor($landlordId);
+
+        if ($subscription->hasPendingPlanChange()) {
+            throw new InvalidArgumentException('A plan change is already scheduled for this subscription — cancel it before scheduling another.');
+        }
+
+        // Correction 8: re-validated against CURRENT usage now, at
+        // schedule time. Usage can still grow before the effective date
+        // arrives — applyScheduledPlanChanges() re-checks again then.
+        $this->assertUsageFitsPlan($landlordId, $newPlan);
+
+        $effectiveAt = $subscription->current_period_end && $subscription->current_period_end->isFuture()
+            ? $subscription->current_period_end->copy()
+            : Carbon::today();
+
+        $subscription->update([
+            'pending_plan_id' => $newPlan->id,
+            'pending_change_type' => $changeType,
+            'pending_change_effective_at' => $effectiveAt,
+            'pending_change_requested_at' => now(),
+            'pending_change_requested_by' => $actor->id,
+        ]);
+
+        return $subscription->refresh();
+    }
+
+    public function cancelScheduledPlanChange(int $landlordId): LandlordSubscription
+    {
+        $subscription = $this->statusFor($landlordId);
+
+        $subscription->update([
+            'pending_plan_id' => null,
+            'pending_change_type' => null,
+            'pending_change_effective_at' => null,
+            'pending_change_requested_at' => null,
+            'pending_change_requested_by' => null,
+        ]);
+
+        return $subscription->refresh();
+    }
+
+    /**
+     * Throws if $landlordId's CURRENT usage (properties/units/team seats —
+     * invited+active, per Correction 8 — /tenancies) would already exceed
+     * $plan's tier limits. A custom/enterprise plan with no tier has no
+     * capacity ceiling to check at all.
+     */
+    private function assertUsageFitsPlan(int $landlordId, SubscriptionPlan $plan): void
+    {
+        $tier = $plan->tier;
+        $limits = $tier?->currentRevision?->limits() ?? $tier?->limits();
+
+        if (! $limits) {
+            return;
+        }
+
+        $usage = app(LandlordCapacityService::class)->usage($landlordId);
+
+        $map = [
+            'properties_limit' => 'properties',
+            'units_limit' => 'units',
+            'team_seats_limit' => 'team_seats',
+            'tenancies_limit' => 'tenancies',
+        ];
+
+        foreach ($map as $limitKey => $usageKey) {
+            $limit = $limits[$limitKey] ?? null;
+
+            if ($limit !== null && ($usage[$usageKey] ?? 0) > $limit) {
+                throw new InvalidArgumentException("Current {$usageKey} usage ({$usage[$usageKey]}) exceeds {$plan->name}'s limit ({$limit}). Reduce usage before scheduling this change.");
+            }
+        }
+    }
+
+    /**
+     * Run by the daily scheduled command, alongside applyExpiryAndGrace().
+     * A scheduled downgrade/billing-period change only ever applies once
+     * its effective date has arrived, and only if CURRENT usage (which may
+     * have grown since it was scheduled — Correction 8) still fits the
+     * target plan. One that no longer fits is left pending — never
+     * force-applied over capacity, never silently cancelled — so it stays
+     * visible via blockedScheduledPlanChanges() until the mismatch is
+     * resolved or the change is cancelled.
+     *
+     * @return array{applied: int, blocked: int}
+     */
+    public function applyScheduledPlanChanges(): array
+    {
+        $today = Carbon::today();
+        $applied = 0;
+        $blocked = 0;
+
+        LandlordSubscription::whereNotNull('pending_plan_id')
+            ->whereNotNull('pending_change_effective_at')
+            ->where('pending_change_effective_at', '<=', $today->toDateString())
+            ->get()
+            ->each(function (LandlordSubscription $subscription) use (&$applied, &$blocked) {
+                DB::transaction(function () use ($subscription, &$applied, &$blocked) {
+                    User::where('id', $subscription->user_id)->lockForUpdate()->first();
+                    $locked = LandlordSubscription::where('id', $subscription->id)->lockForUpdate()->first();
+
+                    if (! $locked || $locked->pending_plan_id === null) {
+                        return;
+                    }
+
+                    $newPlan = SubscriptionPlan::find($locked->pending_plan_id);
+
+                    if (! $newPlan) {
+                        $locked->update([
+                            'pending_plan_id' => null, 'pending_change_type' => null,
+                            'pending_change_effective_at' => null, 'pending_change_requested_at' => null,
+                            'pending_change_requested_by' => null,
+                        ]);
+
+                        return;
+                    }
+
+                    try {
+                        $this->assertUsageFitsPlan($locked->user_id, $newPlan);
+                    } catch (InvalidArgumentException) {
+                        $blocked++;
+
+                        return;
+                    }
+
+                    $locked->update([
+                        'subscription_plan_id' => $newPlan->id,
+                        'pending_plan_id' => null,
+                        'pending_change_type' => null,
+                        'pending_change_effective_at' => null,
+                        'pending_change_requested_at' => null,
+                        'pending_change_requested_by' => null,
+                    ]);
+
+                    $applied++;
+                });
+            });
+
+        return ['applied' => $applied, 'blocked' => $blocked];
+    }
+
+    /** Scheduled changes whose effective date has arrived but can't yet apply — current usage no longer fits the target plan. Admin/landlord-reviewable, same spirit as SubscriptionPaymentService::activationHeldPayments(). */
+    public function blockedScheduledPlanChanges(): \Illuminate\Support\Collection
+    {
+        return LandlordSubscription::whereNotNull('pending_plan_id')
+            ->whereNotNull('pending_change_effective_at')
+            ->where('pending_change_effective_at', '<=', Carbon::today()->toDateString())
+            ->with(['user', 'pendingPlan'])
+            ->get()
+            ->filter(function (LandlordSubscription $subscription) {
+                try {
+                    $this->assertUsageFitsPlan($subscription->user_id, $subscription->pendingPlan);
+
+                    return false;
+                } catch (InvalidArgumentException) {
+                    return true;
+                }
+            })
+            ->values();
     }
 
     // --- Three-month notice workflow (item 4) -----------------------------
@@ -611,6 +1002,48 @@ class SubscriptionService
                     'current_period_start' => $date->copy()->startOfDay(),
                     'current_period_end' => $newEnd,
                 ]);
+
+                // The quotation captured at request time (see
+                // SubscriptionPaymentService::createPaymentRequest()) is
+                // what activateSubscriptionFor() actually applies — a
+                // scheduling-only shift like this one must move the quoted
+                // dates along with the subscription they produced, or the
+                // two would silently disagree. Deliberately not a
+                // commercial-value change: price/discount/entitlements in
+                // the quotation are left untouched.
+                SubscriptionPayment::where('user_id', $subscription->user_id)
+                    ->where('status', 'verified')
+                    ->whereDate('period_start', $oldDate->toDateString())
+                    ->get()
+                    ->each(function (SubscriptionPayment $payment) use ($deltaDays, $date) {
+                        $payment->update([
+                            'period_start' => $date->copy()->startOfDay(),
+                            'period_end' => $payment->period_end?->copy()->addDays($deltaDays),
+                            'quoted_period_start' => $payment->quoted_period_start ? $date->copy()->startOfDay() : null,
+                            'quoted_period_end' => $payment->quoted_period_end?->copy()->addDays($deltaDays),
+                        ]);
+                    });
+
+                // An advance payment this far ahead of its own start date is
+                // typically already activated (verified before enforcement
+                // arrives is the whole point of "advance") — its
+                // SubscriptionCoveragePeriod snapshot needs the same
+                // scheduling-only shift, or FeatureEntitlementService's
+                // date-range lookups would use stale dates that now
+                // disagree with the subscription row above. Still not a
+                // commercial-value change — only period_start/period_end
+                // move; the frozen tier_limits_snapshot/price_snapshot
+                // never do.
+                SubscriptionCoveragePeriod::where('landlord_subscription_id', $subscription->id)
+                    ->whereNull('superseded_at')
+                    ->whereDate('period_start', $oldDate->toDateString())
+                    ->get()
+                    ->each(function (SubscriptionCoveragePeriod $period) use ($deltaDays, $date) {
+                        $period->update([
+                            'period_start' => $date->copy()->startOfDay(),
+                            'period_end' => $period->period_end?->copy()->addDays($deltaDays),
+                        ]);
+                    });
 
                 app(NotificationService::class)->notify(
                     User::find($subscription->user_id),
@@ -773,6 +1206,12 @@ class SubscriptionService
             $entitled && $subscription?->grace_period_ends_at && $subscription->grace_period_ends_at->isFuture() => 'grace',
             $entitled => 'active',
             $advanceScheduled => 'advance_scheduled',
+            // Correction 5: applyExpiryAndGrace() never auto-assigns Free,
+            // so an expired landlord whose portfolio exceeds Free's
+            // capacity just stays 'expired' — this explains WHY Free
+            // isn't being offered as a fallback, rather than leaving the
+            // landlord to guess.
+            $recordStatus === 'expired' && ! $this->canActivateFreeTier($landlordId) => 'expired_over_free_capacity',
             default => 'none',
         };
 

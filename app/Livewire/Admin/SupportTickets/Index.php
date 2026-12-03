@@ -15,6 +15,9 @@ class Index extends Component
     #[Url]
     public string $status = 'open';
 
+    #[Url]
+    public bool $priorityOnly = false;
+
     public ?int $expandedTicketId = null;
 
     public string $replyBody = '';
@@ -63,6 +66,11 @@ class Index extends Component
     {
         $query = SupportTicket::with('landlord', 'replies.user')
             ->when($this->status !== 'all', fn ($q) => $q->where('status', $this->status))
+            ->when($this->priorityOnly, fn ($q) => $q->priority())
+            // Priority-eligible tickets surface first within whichever
+            // status filter is active — staff can identify and prioritize
+            // them without needing the separate priorityOnly filter too.
+            ->orderByDesc('is_priority')
             ->latest();
 
         $tickets = $query->get();

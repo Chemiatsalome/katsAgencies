@@ -4,6 +4,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Carbon;
 use Spatie\Activitylog\LogOptions;
 use Spatie\Activitylog\Traits\LogsActivity;
@@ -16,6 +17,8 @@ class LandlordSubscription extends Model
         'grace_period_ends_at', 'is_exempt', 'exemption_starts_at', 'exemption_ends_at',
         'exemption_reason', 'exemption_reason_category', 'exempted_by', 'exempted_at',
         'activated_at', 'cancelled_at',
+        'pending_plan_id', 'pending_change_type', 'pending_change_effective_at',
+        'pending_change_requested_at', 'pending_change_requested_by',
     ];
 
     protected $casts = [
@@ -28,6 +31,8 @@ class LandlordSubscription extends Model
         'exempted_at' => 'datetime',
         'activated_at' => 'datetime',
         'cancelled_at' => 'datetime',
+        'pending_change_effective_at' => 'date',
+        'pending_change_requested_at' => 'datetime',
     ];
 
     public function user(): BelongsTo
@@ -38,6 +43,37 @@ class LandlordSubscription extends Model
     public function plan(): BelongsTo
     {
         return $this->belongsTo(SubscriptionPlan::class, 'subscription_plan_id');
+    }
+
+    public function pendingPlan(): BelongsTo
+    {
+        return $this->belongsTo(SubscriptionPlan::class, 'pending_plan_id');
+    }
+
+    public function pendingChangeRequestedBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'pending_change_requested_by');
+    }
+
+    public function coveragePeriods(): HasMany
+    {
+        return $this->hasMany(SubscriptionCoveragePeriod::class);
+    }
+
+    /**
+     * The authoritative entitlement basis for an active/grace paid
+     * subscription — FeatureEntitlementService::entitlementSnapshotFor()
+     * reads THIS row's tier_limits_snapshot, never the live PlanTier.
+     * Excludes superseded rows (an upgrade converted them to credit).
+     */
+    public function currentCoveragePeriod(): ?SubscriptionCoveragePeriod
+    {
+        return $this->coveragePeriods()->current()->latest('period_start')->first();
+    }
+
+    public function hasPendingPlanChange(): bool
+    {
+        return $this->pending_plan_id !== null && $this->pending_change_effective_at !== null;
     }
 
     /**
@@ -111,6 +147,7 @@ class LandlordSubscription extends Model
                 'status', 'subscription_plan_id', 'current_period_start', 'current_period_end',
                 'grace_period_ends_at', 'is_exempt', 'exemption_starts_at', 'exemption_ends_at',
                 'exemption_reason', 'exemption_reason_category', 'exempted_by',
+                'pending_plan_id', 'pending_change_type', 'pending_change_effective_at',
             ])
             ->logOnlyDirty()
             ->dontSubmitEmptyLogs();

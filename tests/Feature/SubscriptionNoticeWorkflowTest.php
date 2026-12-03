@@ -7,6 +7,7 @@ use App\Livewire\Landlord\Subscription\Index as LandlordSubscriptionIndex;
 use App\Models\Announcement;
 use App\Models\AnnouncementRecipient;
 use App\Models\LandlordSubscription;
+use App\Models\PlanTier;
 use App\Models\Setting;
 use App\Models\SubscriptionPayment;
 use App\Models\SubscriptionPlan;
@@ -56,7 +57,15 @@ class SubscriptionNoticeWorkflowTest extends TestCase
     {
         $this->configurePlatformGateway();
 
-        return SubscriptionPlan::create(['name' => 'Monthly', 'billing_period' => 'monthly', 'price' => 1000, 'currency' => 'KES', 'is_active' => true]);
+        // A real seeded, tiered SKU (Basic — Monthly, KSh 1,000 — same
+        // price this file's assertions have always expected) rather than
+        // an ad-hoc untiered plan: the redesigned landlord page groups
+        // plans by PlanTier, so an untiered plan would never appear in it
+        // at all. $this->seed() (called by every test using this helper)
+        // already seeds the full default catalogue via PlanTierSeeder.
+        $tier = PlanTier::where('key', 'basic')->firstOrFail();
+
+        return SubscriptionPlan::where('plan_tier_id', $tier->id)->where('billing_period', 'monthly')->firstOrFail();
     }
 
     // --- Root cause: the invalid state can never be created again --------------
@@ -232,6 +241,12 @@ class SubscriptionNoticeWorkflowTest extends TestCase
         $admin = User::role('admin')->firstOrFail();
         $landlord = User::role('landlord')->firstOrFail();
         $this->configurePlanAndPaybill();
+        // Not Basic — the seeded landlord's portfolio (28 units) exceeds
+        // Basic's 25-unit cap, which would now correctly hold the renewal's
+        // activation (capacity_exceeded) instead of activating it. Growth's
+        // capacity comfortably covers the seeded fixture.
+        $growthTier = PlanTier::where('key', 'growth')->firstOrFail();
+        $plan = SubscriptionPlan::where('plan_tier_id', $growthTier->id)->where('billing_period', 'monthly')->firstOrFail();
         app(FeatureEntitlementService::class)->setActiveRestrictions(['properties.add']);
 
         $subscriptions = app(SubscriptionService::class);
@@ -255,8 +270,11 @@ class SubscriptionNoticeWorkflowTest extends TestCase
         $this->assertEquals('ENFORCED', $subscriptions->mode());
         $this->assertTrue(app(FeatureEntitlementService::class)->isRestricted('properties.add', $landlord->id));
 
-        // Renewal restores access.
-        $plan = SubscriptionPlan::first();
+        // Renewal restores access — the same plan this test configured
+        // above, not SubscriptionPlan::first() (ambiguous now that $this->
+        // seed() also seeds the full default tier/plan catalogue; it
+        // happened to coincide with the Free SKU, whose capacity the
+        // landlord's existing seeded portfolio doesn't fit).
         $request = app(SubscriptionPaymentService::class)->createPaymentRequest($landlord, $plan);
         app(SubscriptionPaymentService::class)->submitTransactionReference($request, 'QFT1LIFECYCLE', $landlord);
         app(SubscriptionPaymentService::class)->verify($request, $admin);
@@ -329,6 +347,7 @@ class SubscriptionNoticeWorkflowTest extends TestCase
         Livewire::actingAs($landlord)->test(LandlordSubscriptionIndex::class)
             ->assertSee('notice period')
             ->assertSee('Subscriptions are coming soon')
+            ->set('activeTab', 'plans')
             ->assertSee('Monthly');
     }
 
@@ -424,6 +443,7 @@ class SubscriptionNoticeWorkflowTest extends TestCase
 
         Livewire::actingAs($landlord)->test(LandlordSubscriptionIndex::class)
             ->assertSee('Free access')
+            ->set('activeTab', 'billing')
             ->assertSee('QFT1HISTORY');
         $this->assertDatabaseHas('subscription_payments', ['id' => $request->id, 'status' => 'verified']);
     }
@@ -435,7 +455,15 @@ class SubscriptionNoticeWorkflowTest extends TestCase
         Setting::set('subscription_mode', SubscriptionService::MODE_ENFORCED);
         app(FeatureEntitlementService::class)->setActiveRestrictions(['properties.add']);
 
-        // No SubscriptionPlan rows exist at all.
+        // The subscription rewrite seeds real default tiers/plans by
+        // design (spec: "all standard plans must be seeded as editable
+        // database records") — $this->seed() no longer leaves
+        // SubscriptionPlan empty by itself. Force the "none configured"
+        // edge case explicitly, rather than relying on it as a baseline,
+        // to keep exercising the defensive empty-state code path this
+        // test is actually about.
+        SubscriptionPlan::query()->delete();
+
         Livewire::actingAs($landlord)->test(LandlordSubscriptionIndex::class)->assertOk();
         $this->assertEquals(0, SubscriptionPlan::count());
     }

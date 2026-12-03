@@ -2,6 +2,8 @@
 
 namespace App\Livewire\Tenants;
 
+use App\Exceptions\CapacityExceededException;
+use App\Exceptions\PropertyDeactivatedException;
 use App\Models\House;
 use App\Models\Property;
 use App\Models\Tenant;
@@ -226,13 +228,21 @@ class Import extends Component
                 'status' => 'active',
             ];
 
-            $tenancy = $existingTenant
-                ? $provisioning->createTenancyForExistingTenant($existingTenant, $tenancyData)
-                : $provisioning->createTenantAndTenancy([
-                    'name' => $row['name'],
-                    'phone' => $row['phone'],
-                    'payment_due_day' => $tenancyData['rent_due_day'],
-                ], $tenancyData);
+            try {
+                $tenancy = $existingTenant
+                    ? $provisioning->createTenancyForExistingTenant($existingTenant, $tenancyData)
+                    : $provisioning->createTenantAndTenancy([
+                        'name' => $row['name'],
+                        'phone' => $row['phone'],
+                        'payment_due_day' => $tenancyData['rent_due_day'],
+                    ], $tenancyData);
+            } catch (CapacityExceededException|PropertyDeactivatedException) {
+                // Same silent-skip convention as the "unit no longer
+                // vacant" check above — an over-capacity or deactivated-
+                // property row is skipped, not allowed to abort every other
+                // valid row already imported in this same batch.
+                continue;
+            }
 
             $created[] = $tenancy->tenant_id;
         }
