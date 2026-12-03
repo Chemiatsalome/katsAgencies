@@ -33,6 +33,8 @@
                             <th class="text-left px-5 py-2 font-medium">Event</th>
                             <th class="text-left px-5 py-2 font-medium">Channel</th>
                             <th class="text-left px-5 py-2 font-medium">Status</th>
+                            <th class="text-left px-5 py-2 font-medium">Delivery</th>
+                            <th class="text-left px-5 py-2 font-medium">SMS Cost</th>
                             <th class="text-left px-5 py-2 font-medium">Date</th>
                             <th class="px-5 py-2"></th>
                         </tr>
@@ -45,6 +47,20 @@
                                 <td class="px-5 py-2.5 text-brand-slate">{{ ucwords(str_replace('_', ' ', $notification->event_type)) }}</td>
                                 <td class="px-5 py-2.5 text-brand-slate">{{ ucfirst($notification->channel) }}</td>
                                 <td class="px-5 py-2.5"><x-status-badge :status="$notification->status" /></td>
+                                <td class="px-5 py-2.5 text-brand-slate">
+                                    {{-- Communication corrections, section 15 — never claims "delivered"
+                                         beyond what this app's own delivery_status column actually
+                                         records (Africa's Talking's submission acceptance, not a
+                                         carrier-level delivery receipt — see NotificationService). --}}
+                                    {{ $notification->delivery_status ? ucfirst(str_replace('_', ' ', $notification->delivery_status)) : '—' }}
+                                </td>
+                                <td class="px-5 py-2.5 text-brand-slate">
+                                    @if ($notification->channel === 'sms')
+                                        {{ $notification->billing_status === 'charged' ? 'KSh '.number_format($smsRate, 2) : '—' }}
+                                    @else
+                                        —
+                                    @endif
+                                </td>
                                 <td class="px-5 py-2.5 text-brand-slate">{{ $notification->created_at->format('d M Y H:i') }}</td>
                                 <td class="px-5 py-2.5 text-right whitespace-nowrap space-x-3">
                                     @if ($notification->actionUrl())
@@ -56,7 +72,7 @@
                                 </td>
                             </tr>
                         @empty
-                            <tr><td colspan="7" class="px-5 py-6 text-center text-gray-400">No notifications sent yet.</td></tr>
+                            <tr><td colspan="9" class="px-5 py-6 text-center text-gray-400">No notifications sent yet.</td></tr>
                         @endforelse
                     </tbody>
                 </table>

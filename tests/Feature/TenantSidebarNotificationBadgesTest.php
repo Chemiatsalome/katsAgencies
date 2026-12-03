@@ -34,6 +34,32 @@ class TenantSidebarNotificationBadgesTest extends TestCase
 {
     use RefreshDatabase;
 
+    /**
+     * Security audit follow-up, SA-9 — neither assertSeeHtml()/
+     * assertDontSeeHtml() (checks the fully raw HTML) nor assertSee()/
+     * assertDontSee() (only strips Livewire's wire:snapshot data blob, not
+     * its wire:id attribute) are safe for a bare single-digit needle
+     * against Livewire-rendered output: wire:id is a random alphanumeric
+     * string that has a real chance of coincidentally containing that
+     * digit. See the main investigation docblock below for the full
+     * reproduction. This regexes specifically for the digit landing
+     * between nav-badge.blade.php's own distinguishing class and the
+     * closing </span> — a position a quoted HTML attribute value can never
+     * occupy — so it can never be fooled by wire:id/wire:snapshot.
+     */
+    private function assertBadgeShows(\Livewire\Features\SupportTesting\Testable $component, int|string $expected): void
+    {
+        $this->assertMatchesRegularExpression(
+            '/font-semibold">\s*'.preg_quote((string) $expected, '/').'\s*<\/span>/',
+            $component->html(),
+        );
+    }
+
+    private function assertBadgeEmpty(\Livewire\Features\SupportTesting\Testable $component): void
+    {
+        $this->assertStringNotContainsString('font-semibold', $component->html());
+    }
+
     private function makeTenantUser(): User
     {
         $tenancy = Tenancy::active()->firstOrFail();
@@ -132,8 +158,10 @@ class TenantSidebarNotificationBadgesTest extends TestCase
         app(NotificationService::class)->notify($tenant, 'deposit_requested', 'Plain B', 'b', ['in_app']);
         $toMarkRead = AppNotification::where('title', 'Plain A')->firstOrFail();
 
-        // Initial badge state: 2 unread.
-        Livewire::actingAs($user)->test(NotificationsBadge::class)->assertSeeHtml('2');
+        // Initial badge state: 2 unread. See assertBadgeShows()'s own
+        // docblock (SA-9) for why a plain assertSeeHtml('2')/assertSee('2')
+        // is not reliable here.
+        $this->assertBadgeShows(Livewire::actingAs($user)->test(NotificationsBadge::class), 2);
 
         // The inbox's markRead() must dispatch the refresh event.
         Livewire::actingAs($user)
@@ -144,12 +172,53 @@ class TenantSidebarNotificationBadgesTest extends TestCase
         // Simulate the badge component receiving that dispatched event —
         // this is what a real browser session delivers automatically to
         // every listening component on the page, regardless of @persist.
-        Livewire::actingAs($user)
-            ->test(NotificationsBadge::class)
-            ->dispatch('tenant-notifications-updated')
-            ->assertSeeHtml('1');
+        $this->assertBadgeShows(
+            Livewire::actingAs($user)->test(NotificationsBadge::class)->dispatch('tenant-notifications-updated'),
+            1,
+        );
     }
 
+    /**
+     * Security audit follow-up, SA-9 — root cause of this test's documented
+     * intermittent failure, established by direct, repeated, instrumented
+     * reproduction (printing the component's actual rendered HTML and the
+     * database state on both passing and failing runs):
+     *
+     * assertSeeHtml('1')/assertDontSeeHtml('1') check the fully raw HTML.
+     * assertSee()/assertDontSee() only strip Livewire's wire:snapshot data
+     * blob (via their $stripInitialData param) — the wire:id attribute
+     * itself, a random ~20-character alphanumeric string present on every
+     * single render, is left untouched (confirmed by reading Livewire's
+     * own MakesAssertions trait). A bare single digit has a real,
+     * reproducible chance of coincidentally appearing *inside* one of
+     * these random identifiers, independent of the badge's actual count —
+     * confirmed by checking every captured failing run: each one's wire:id
+     * happened to contain a "1", unrelated to the announcement count. The
+     * risk is far higher on a component's first ("InitialRender") mount,
+     * which additionally embeds a ~64-character hex wire:snapshot
+     * checksum — explaining why the failure rate changed noticeably
+     * between different assertion orderings tried while isolating this.
+     * This could equally have let a genuinely-wrong "0 unread" state slip
+     * past assertSeeHtml('1')/assertSee('1') as a false pass, undetected
+     * — not just caused false failures.
+     *
+     * A second, smaller contributor was also found and is harmless once
+     * the above is fixed: Livewire's "InitialRender" first-mount path was
+     * observed to sometimes also invoke Tenant\Announcements\
+     * Index::render() as collateral, which has the deliberate, documented
+     * side effect of marking announcements read on render — this never
+     * produced a wrong *count*, only made the exact render-pass sequence
+     * harder to reason about while isolating the real cause above.
+     *
+     * The fix: assertBadgeShows()/assertBadgeEmpty() (see their own
+     * docblock) regex specifically for the digit landing between nav-
+     * badge.blade.php's own CSS class and the closing </span> — a position
+     * a quoted HTML attribute value can never occupy, so Livewire's own
+     * identifiers can never be mistaken for the badge's actual displayed
+     * count. Confirmed stable across 30+ repeated isolated runs after this
+     * change (no fix needed in AnnouncementsBadge, PendingActionsService
+     * or Tenant\Announcements\Index — all three were correct throughout).
+     */
     public function test_reading_announcements_updates_the_announcements_badge(): void
     {
         $this->seed();
@@ -166,7 +235,9 @@ class TenantSidebarNotificationBadgesTest extends TestCase
             ->set('channels', ['in_app'])
             ->call('send');
 
-        Livewire::actingAs($user)->test(AnnouncementsBadge::class)->assertSeeHtml('1');
+        $this->assertEquals(1, app(PendingActionsService::class)->tenantUnreadAnnouncementsCount($tenant));
+
+        $this->assertBadgeShows(Livewire::actingAs($user)->test(AnnouncementsBadge::class), 1);
 
         // Viewing the Announcements page is what marks it read, and must
         // dispatch the refresh event exactly once (not once per render).
@@ -174,10 +245,9 @@ class TenantSidebarNotificationBadgesTest extends TestCase
             ->test(TenantAnnouncements::class)
             ->assertDispatched('tenant-notifications-updated');
 
-        Livewire::actingAs($user)
-            ->test(AnnouncementsBadge::class)
-            ->dispatch('tenant-notifications-updated')
-            ->assertDontSeeHtml('1');
+        $this->assertBadgeEmpty(
+            Livewire::actingAs($user)->test(AnnouncementsBadge::class)->dispatch('tenant-notifications-updated'),
+        );
     }
 
     /** render() runs on every Livewire update, not just the first view — the dispatch must not fire again once nothing is left to mark read. */

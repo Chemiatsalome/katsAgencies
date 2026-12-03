@@ -24,6 +24,17 @@ use Tests\TestCase;
  * them to a /tenant/* route neither role can reach — a 403. Reproduced live
  * by the user: paying rent as a tenant, then clicking the resulting
  * notification from both the landlord and the admin account.
+ *
+ * Follow-up (privacy revision): the same live report also flagged that the
+ * tenant's personal, second-person-addressed payment confirmation ("Dear
+ * {name}... your payment...", with their own /tenant/payments link) showing
+ * up verbatim in the landlord's AND admin's feed at all was the deeper
+ * problem — not just the broken link. 'payment_confirmed' and its
+ * siblings are now excluded from the tenant sweep entirely (see
+ * AppNotification::TENANT_SWEEP_EXCLUDED_EVENT_TYPES); this test now also
+ * covers an event type that's still legitimately meant to surface there
+ * (a rent reminder), so the viewer-scoped actionUrl() protection stays
+ * covered for the cases that remain.
  */
 class NotificationActionUrlViewerScopingTest extends TestCase
 {
@@ -52,24 +63,65 @@ class NotificationActionUrlViewerScopingTest extends TestCase
             'status' => 'sent',
         ]);
 
-        // Sanity check: this is exactly the row the landlord's own bell
-        // surfaces for this payment (scopeForLandlordContext includes every
-        // notification addressed to a tenant they can access) — the bug
-        // only manifests because this row genuinely does show up there.
-        $this->assertTrue(
+        // Privacy revision: a tenant's personal payment confirmation must
+        // not surface in the landlord's own feed at all any more — not even
+        // with a degraded/no link. See TENANT_SWEEP_EXCLUDED_EVENT_TYPES.
+        $this->assertFalse(
             AppNotification::forLandlordContext($landlord)->whereKey($notification->id)->exists(),
-            'A notification addressed to the landlord\'s own tenant should surface in their notification feed.'
+            'A tenant\'s personal payment confirmation must never surface in their landlord\'s notification feed.'
         );
 
         // The tenant it actually belongs to must still get a working link.
         $this->assertSame(route('tenant.payments'), $notification->actionUrl($tenantUser));
 
-        // The landlord seeing the same row in their own bell must not be
-        // handed that tenant-only route — degrades to "no link" instead.
+        // Defence in depth: even if this row were ever reached some other
+        // way (a direct link, a future scope change), actionUrl() must
+        // still never hand the wrong viewer a /tenant/* route.
         $this->assertNull($notification->actionUrl($landlord));
 
-        // An admin's platform-wide feed shows the exact same row (no scope
-        // at all) — same requirement applies.
+        $admin = User::role('admin')->firstOrFail();
+        $this->assertNull($notification->actionUrl($admin));
+    }
+
+    /**
+     * Unlike 'payment_confirmed', a rent reminder is still deliberately
+     * meant to surface in the landlord's own feed (see
+     * scopeForLandlordContext()'s docblock) — this keeps the original
+     * viewer-scoped actionUrl() regression covered for the event types that
+     * remain in the tenant sweep, now that 'payment_confirmed' itself no
+     * longer exercises it.
+     */
+    public function test_a_tenant_addressed_rent_reminder_still_surfaces_for_the_landlord_but_with_no_link(): void
+    {
+        $this->seed();
+
+        $landlord = User::role('landlord')->firstOrFail();
+        $tenancy = Tenancy::active()
+            ->whereHas('house.block.property', fn ($q) => $q->where('landlord_id', $landlord->id))
+            ->firstOrFail();
+
+        $tenantUser = app(TenancyProvisioningService::class)->createPortalAccount(
+            $tenancy->tenant, $tenancy->tenant->name, 'reminder-scope-tenant@example.test', 'password'
+        );
+
+        $notification = AppNotification::create([
+            'notifiable_type' => $tenancy->tenant->getMorphClass(),
+            'notifiable_id' => $tenancy->tenant->id,
+            'channel' => 'in_app',
+            'event_type' => 'rent_reminder',
+            'title' => 'Rent Due Soon',
+            'body' => 'Your rent is due soon.',
+            'status' => 'sent',
+        ]);
+
+        $this->assertTrue(
+            AppNotification::forLandlordContext($landlord)->whereKey($notification->id)->exists(),
+            'A rent reminder addressed to the landlord\'s own tenant should still surface in their notification feed.'
+        );
+
+        $this->assertSame(route('tenant.rent'), $notification->actionUrl($tenantUser));
+        $this->assertNull($notification->actionUrl($landlord));
+
         $admin = User::role('admin')->firstOrFail();
         $this->assertNull($notification->actionUrl($admin));
     }

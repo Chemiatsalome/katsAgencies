@@ -10,7 +10,6 @@ use App\Models\Property;
 use App\Models\RentCharge;
 use App\Models\Tenancy;
 use App\Models\Tenant;
-use App\Services\DisbursementService;
 use App\Services\PaymentGatewayService;
 use App\Services\PropertyFinanceService;
 use App\Services\RentScheduleService;
@@ -34,6 +33,21 @@ class Dashboard extends Component
     {
         $this->customFrom = now()->startOfMonth()->toDateString();
         $this->customTo = now()->toDateString();
+    }
+
+    /**
+     * Dismisses a dashboard-banner announcement — acknowledged_at doubles
+     * as "seen/dismissed" here regardless of whether the announcement
+     * itself formally requires_acknowledgement; this is just what stops
+     * the same banner reappearing on every dashboard load. Deliberately
+     * not routed through AnnouncementService::acknowledge(), which only
+     * acts when requires_acknowledgement is true.
+     */
+    public function dismissBannerAnnouncement(int $announcementId): void
+    {
+        \App\Models\AnnouncementRecipient::where('announcement_id', $announcementId)
+            ->where('user_id', Auth::id())
+            ->update(['acknowledged_at' => now()]);
     }
 
     private function periodRange(): array
@@ -88,8 +102,22 @@ class Dashboard extends Component
         // cron/supervisor process, may be never).
         app(RentScheduleService::class)->applyLateFees($landlordId);
 
-        $expected = $service->expectedRent($tenancyIds, (int) now()->year, (int) now()->month);
-        $collected = $service->collectedRent($tenancyIds, (int) now()->year, (int) now()->month);
+        // Summed per calendar month across the selected period — mirrors the
+        // pattern in Finance\Overview::render(). expectedRent()/collectedRent()
+        // only answer for a single (year, month), so a period wider than "this
+        // month" (last 3 months, this year, a custom range) has to walk each
+        // month it covers rather than call either once.
+        $expected = 0.0;
+        $collected = 0.0;
+        $periodMonth = $from->copy()->startOfMonth();
+        $periodMonthEnd = $to->copy()->startOfMonth();
+        while ($periodMonth->lte($periodMonthEnd)) {
+            app(RentScheduleService::class)->ensureChargesForPeriod($landlordId, null, (int) $periodMonth->year, (int) $periodMonth->month);
+            $expected += $service->expectedRent($tenancyIds, (int) $periodMonth->year, (int) $periodMonth->month);
+            $collected += $service->collectedRent($tenancyIds, (int) $periodMonth->year, (int) $periodMonth->month);
+            $periodMonth->addMonth();
+        }
+
         $outstanding = $service->outstanding($tenancyIds);
         $expenses = $service->expenses($propertyIds, $from, $to);
         $otherIncome = $service->otherIncome($propertyIds, $from, $to);
@@ -180,11 +208,26 @@ class Dashboard extends Component
             'depositOutstandingTotal' => $depositsOutstanding->sum(),
             'depositOutstandingCount' => $depositsOutstanding->count(),
 
-            // Money is sensitive — every landlord should understand exactly
-            // where their rent goes before they ever collect any, not
-            // discover it after the fact.
-            'directCollectionConfigured' => app(PaymentGatewayService::class)->isDirectlyConfigured($landlordId),
-            'heldPendingDisbursement' => app(DisbursementService::class)->owed($landlordId),
+            // Mandatory onboarding — see EnsureCollectionMethodConfirmed,
+            // which backs this same check up at the route level. Existing
+            // landlords are grandfathered past this by the one-time backfill
+            // migration, not by any logic here.
+            'collectionMethodConfirmed' => app(PaymentGatewayService::class)->isCollectionMethodConfirmed($landlordId),
+
+            // Phase 2 — Communication Centre / Subscription Management.
+            // Both deliberately absent-by-default: FREE_ACCESS mode means
+            // $subscriptionMode never triggers the enforcement banner, and
+            // no announcement is ever flagged is_dashboard_banner out of
+            // the box (see item 11 — deployment alone must never surface a
+            // payment demand or mass announcement).
+            'subscriptionMode' => app(\App\Services\SubscriptionService::class)->mode(),
+            'subscriptionEnforcementDate' => app(\App\Services\SubscriptionService::class)->enforcementDate(),
+            'bannerAnnouncements' => \App\Models\Announcement::published()
+                ->where('is_dashboard_banner', true)
+                ->whereIn('id', \App\Models\AnnouncementRecipient::where('user_id', $landlordId)
+                    ->whereNull('acknowledged_at')
+                    ->pluck('announcement_id'))
+                ->get(),
         ]);
     }
 }

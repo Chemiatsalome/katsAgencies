@@ -8,6 +8,7 @@ use App\Models\Manager;
 use App\Models\Property;
 use App\Models\Tenancy;
 use App\Models\Tenant;
+use App\Models\TenantInvitation;
 use App\Models\User;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\Model;
@@ -598,6 +599,16 @@ class NotificationService
      */
     private function resolveBillableLandlordId(Model $notifiable, ?Model $related): ?int
     {
+        // A tenant invitation (Communication corrections, section 7) names
+        // its own house unambiguously, before any Tenancy exists to derive
+        // it from — checked first, regardless of whether $notifiable is a
+        // real Tenant (an existing tenant being re-invited) or the
+        // invitation itself (a brand-new tenant with no account yet; see
+        // TenantInvitation::getPhoneAttribute()/getEmailAttribute()).
+        if ($related instanceof TenantInvitation) {
+            return $related->house?->block?->property?->landlord_id;
+        }
+
         if ($notifiable instanceof Tenant) {
             $tenancy = $this->resolveRelatedTenancy($related, $notifiable) ?? $notifiable->currentTenancy();
 

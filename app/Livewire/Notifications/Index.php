@@ -38,6 +38,10 @@ class Index extends Component
         return view('livewire.notifications.index', [
             'notifications' => $query->latest()->limit(100)->get(),
             'unreadCount' => AppNotification::forLandlordContext($user)->whereNull('read_at')->count(),
+            // Flat per-message, not per-segment (SmsWalletService::rate())
+            // — see MessageSegmentEstimator's own docblock for why this
+            // history view never multiplies it by a segment count.
+            'smsRate' => app(\App\Services\SmsWalletService::class)->rate(),
         ]);
     }
 }

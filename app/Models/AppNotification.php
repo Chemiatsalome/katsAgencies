@@ -154,14 +154,19 @@ class AppNotification extends Model
                 : ($viewerIsLandlordOrManager && $this->related_type === Tenancy::class ? route('manage.tenancies.show', $this->related_id).'#renewal' : null);
         }
 
-        if (str_starts_with($this->event_type, 'disbursement_overdue_')) {
-            return $viewerIsAdmin ? route('admin.disbursements.index') : null;
+        // The discontinued Kats-managed collection/payout feature (and its
+        // admin/landlord pages) no longer exists — any surviving historical
+        // notification of these types must degrade to "no link" rather than
+        // call route() on a name that's been removed and crash whatever
+        // page renders it.
+        if (str_starts_with($this->event_type, 'disbursement_overdue_')
+            || in_array($this->event_type, ['disbursement_confirmed', 'disbursement_disputed', 'disbursement_awaiting_confirmation'], true)) {
+            return null;
         }
 
         return match ($this->event_type) {
             // Admin side.
             'landlord_application_submitted' => $viewerIsAdmin ? route('admin.landlords.applications') : null,
-            'disbursement_confirmed', 'disbursement_disputed' => $viewerIsAdmin ? route('admin.disbursements.index') : null,
             'support_ticket_submitted' => $viewerIsAdmin ? route('admin.support-tickets.index') : null,
             'support_ticket_resolved' => $viewerIsLandlordOrManager ? route('manage.support.index') : null,
             // Posted from either side of the same ticket thread — which
@@ -175,7 +180,6 @@ class AppNotification extends Model
 
             // Landlord/manager side.
             'late_fee_waiver_requested' => $viewerIsLandlordOrManager ? route('manage.arrears.index') : null,
-            'disbursement_awaiting_confirmation' => $viewerIsLandlordOrManager ? route('landlord.payouts.index') : null,
             // $this->related is null when the row it points to has since
             // been hard-deleted (e.g. the tenant/tenancy it belonged to was
             // removed) — route() has no fallback for a missing required
@@ -327,13 +331,37 @@ class AppNotification extends Model
      * place that now deliberately creates, per eligible manager, for
      * exactly the operational events their own permissions justify.
      */
+    /**
+     * Financial/payment notifications written in the tenant's own voice
+     * ("Dear {name}... your payment...", with a tenant-only portal link)
+     * must never appear in a landlord's or admin's feed via the tenant
+     * sweep below — this used to leak a tenant's personal M-Pesa
+     * confirmation (name, exact amount, link to their own /tenant/payments
+     * page) verbatim into every landlord's AND every admin's own
+     * notification bell (admin's Tenant::accessibleBy() bypass means every
+     * tenant platform-wide, not just one landlord's own). Each of these
+     * either already has its own, separately-worded landlord-addressed
+     * counterpart (e.g. 'tenant_paid_mpesa' alongside 'payment_confirmed'),
+     * or — now that rent/deposit resolution is the landlord's own action,
+     * not admin's, see MpesaInvestigationService::assertCanResolve() —
+     * is literally the landlord's own action being echoed back to them in
+     * second-person tenant wording.
+     */
+    private const TENANT_SWEEP_EXCLUDED_EVENT_TYPES = [
+        'payment_confirmed', 'deposit_payment_confirmed',
+        'rent_payment_failed', 'deposit_payment_failed',
+        'mpesa_payment_needs_verification', 'mpesa_landlord_confirmed_receipt',
+    ];
+
     public function scopeForLandlordContext(Builder $query, User $user): Builder
     {
         $tenantIds = Tenant::accessibleBy($user)->pluck('id');
         $userIds = [$user->id];
 
         return $query->where(function (Builder $q) use ($tenantIds, $userIds) {
-            $q->where(fn ($q2) => $q2->where('notifiable_type', (new Tenant)->getMorphClass())->whereIn('notifiable_id', $tenantIds))
+            $q->where(fn ($q2) => $q2->where('notifiable_type', (new Tenant)->getMorphClass())
+                ->whereIn('notifiable_id', $tenantIds)
+                ->whereNotIn('event_type', self::TENANT_SWEEP_EXCLUDED_EVENT_TYPES))
                 ->orWhere(fn ($q2) => $q2->where('notifiable_type', (new User)->getMorphClass())->whereIn('notifiable_id', $userIds));
         });
     }
