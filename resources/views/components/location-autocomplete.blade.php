@@ -2,18 +2,21 @@
     'addressProperty' => 'address',
     'latProperty' => null,
     'lonProperty' => null,
+    'countryProperty' => null,
     'initialAddress' => '',
     'id' => 'location-autocomplete',
     'label' => 'Address / Location',
     'placeholder' => 'Start typing an address, estate or neighbourhood…',
+    'endpointName' => 'manage.geocoding.autocomplete',
 ])
 
 <div
     x-data="locationAutocomplete({
-        endpoint: @js(route('manage.geocoding.autocomplete')),
+        endpoint: @js(route($endpointName)),
         addressProperty: @js($addressProperty),
         latProperty: @js($latProperty),
         lonProperty: @js($lonProperty),
+        countryProperty: @js($countryProperty),
         initial: @js($initialAddress),
     })"
     class="relative"
@@ -52,7 +55,7 @@
     >
         <template x-for="(suggestion, index) in suggestions" :key="index">
             <li
-                @click="select(suggestion)"
+                @mousedown.prevent="select(suggestion)"
                 @mouseenter="highlightedIndex = index"
                 :class="index === highlightedIndex ? 'bg-teal/10 text-charcoal' : 'text-brand-slate'"
                 class="px-3 py-2 cursor-pointer hover:bg-teal/5"

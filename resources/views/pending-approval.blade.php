@@ -11,6 +11,13 @@
             you'll be able to sign in and start listing your properties as soon as it's approved. If your account was
             previously active, it may have been deactivated by an administrator.
         </p>
+        @unless (auth()->user()?->hasVerifiedEmail())
+            <p class="text-sm text-brand-slate bg-warning/10 border border-warning/30 rounded-md px-3 py-2">
+                You'll also need to confirm your email address before you can sign in — we've sent a verification
+                link to your inbox. <a href="{{ route('verification.notice') }}" wire:navigate class="text-teal hover:underline">Verify it here</a>,
+                or resend the link if you can't find it.
+            </p>
+        @endunless
         @php $contact = \App\Models\Setting::get('org_contact_email'); @endphp
         @if ($contact)
             <p class="text-sm text-brand-slate">

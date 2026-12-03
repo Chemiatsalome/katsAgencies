@@ -17,6 +17,8 @@
         @vite(['resources/css/app.css', 'resources/js/app.js'])
     </head>
     <body class="font-sans antialiased" x-data="{ mobileNavOpen: false }">
+        @include('layouts.partials.global-loading-indicator')
+
         <div class="min-h-screen flex bg-offwhite">
             @include('layouts.partials.tenant-sidebar')
 
@@ -45,7 +47,7 @@
                         <x-dropdown align="right" width="48">
                             <x-slot name="trigger">
                                 <button class="flex items-center gap-2 px-2 py-1.5 rounded-md hover:bg-offwhite">
-                                    <div class="h-8 w-8 rounded-full bg-navy-light text-navy flex items-center justify-center text-xs font-semibold">
+                                    <div class="h-8 w-8 rounded-full bg-gold text-navy-dark flex items-center justify-center text-xs font-bold">
                                         {{ collect(explode(' ', auth()->user()->name))->map(fn ($p) => mb_substr($p, 0, 1))->take(2)->implode('') }}
                                     </div>
                                     <span class="hidden sm:block text-sm font-medium text-charcoal">{{ auth()->user()->name }}</span>

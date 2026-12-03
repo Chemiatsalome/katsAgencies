@@ -19,6 +19,8 @@
         @vite(['resources/css/app.css', 'resources/js/app.js'])
     </head>
     <body class="font-sans antialiased">
+        @include('layouts.partials.global-loading-indicator')
+
         <div class="min-h-screen bg-offwhite">
             <livewire:layout.navigation />
 

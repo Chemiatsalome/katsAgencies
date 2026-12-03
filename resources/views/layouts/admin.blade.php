@@ -17,6 +17,8 @@
         @vite(['resources/css/app.css', 'resources/js/app.js'])
     </head>
     <body class="font-sans antialiased" x-data="{ mobileNavOpen: false }">
+        @include('layouts.partials.global-loading-indicator')
+
         <div class="min-h-screen flex bg-offwhite">
             @include('layouts.partials.sidebar')
 
@@ -52,7 +54,7 @@
                         <x-dropdown align="right" width="48">
                             <x-slot name="trigger">
                                 <button class="flex items-center gap-2 px-2 py-1.5 rounded-md hover:bg-offwhite">
-                                    <div class="h-8 w-8 rounded-full bg-navy-light text-navy flex items-center justify-center text-xs font-semibold">
+                                    <div class="h-8 w-8 rounded-full bg-gold text-navy-dark flex items-center justify-center text-xs font-bold">
                                         {{ collect(explode(' ', auth()->user()->name))->map(fn ($p) => mb_substr($p, 0, 1))->take(2)->implode('') }}
                                     </div>
                                     <span class="hidden sm:block text-sm font-medium text-charcoal">{{ auth()->user()->name }}</span>
@@ -115,5 +117,25 @@
                 </main>
             </div>
         </div>
+
+        {{-- Always-visible way to reach Support — landlords are the ones
+             who can get genuinely stuck mid-setup (e.g. Direct M-Pesa
+             collection), and a link buried in the sidebar is easy to lose
+             once you're deep in an unfamiliar flow like Safaricom's own
+             portal. Landlord-only: managers/admins have no
+             manage.support.index destination to send this to. --}}
+        @if (auth()->user()->hasRole('landlord'))
+            <a
+                href="{{ route('manage.support.index') }}"
+                wire:navigate
+                title="Need help? Contact Support"
+                class="fab-attention fixed bottom-5 right-5 z-30 inline-flex items-center gap-2 rounded-full bg-navy text-white pl-3.5 pr-4 py-3 text-sm font-semibold shadow-lg transition hover:bg-navy-dark hover:shadow-xl"
+            >
+                <span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-gold text-navy-dark">
+                    <x-nav-icon name="help" class="h-4 w-4" />
+                </span>
+                <span class="hidden sm:inline">Need help?</span>
+            </a>
+        @endif
     </body>
 </html>
