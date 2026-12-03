@@ -278,6 +278,14 @@ class ReportService
             ->whereYear('payment_date', $year)
             ->with('tenancy.tenant', 'tenancy.house.block.property');
 
+        // Same reasoning as PropertyFinanceService::excludingPreProductionSandboxData()
+        // — a sandbox-era test payment must not appear in an exported
+        // report once the gateway is genuinely live, but this app is
+        // currently still in sandbox for real pre-launch testing.
+        if (app(PaymentGatewayService::class)->isProduction()) {
+            $query->whereDoesntHave('mpesaTransaction', fn ($q) => $q->where('environment', 'sandbox'));
+        }
+
         if ($month) {
             $query->whereMonth('payment_date', $month);
         }

@@ -116,18 +116,33 @@ class SmsWalletTest extends TestCase
     }
 
     /**
-     * Real-world bug: the Payments settings page shows the composed
-     * callback URL (base + secret) as a copy-paste reference, and an admin
-     * pasted that reference back into the base Callback URL field. Every
-     * push then sent a CallBackURL with the secret appended twice
-     * (.../mpesa/callback/{secret}/{secret}), which has no matching route
-     * — every callback 404'd. callbackUrl() now strips a pre-existing
-     * trailing secret before appending it, so a bad save degrades
-     * gracefully instead of breaking every callback silently.
+     * Real-world incident: the Payments settings page used to show the
+     * composed callback URL (base + secret) as a copy-paste reference, and
+     * an admin pasted that reference back into the base Callback URL
+     * field. Every push then sent a CallBackURL with the secret appended
+     * twice (.../mpesa/callback/{secret}/{secret}), which has no matching
+     * route — every callback 404'd, and the settings page still reported
+     * "saved successfully." Fixed architecturally (Stage 1-2 item 1a/1b),
+     * not just patched: there is no longer a free-text callback-URL field
+     * to paste into at all — only a domain-only override, which is
+     * rejected at save time if it contains the secret or any path.
      */
-    public function test_a_callback_url_that_already_has_the_secret_appended_does_not_get_it_doubled(): void
+    public function test_a_callback_domain_containing_the_secret_or_a_path_is_rejected_at_save_time(): void
     {
-        \App\Models\Setting::set('mpesa_callback_url', 'https://example.test/mpesa/callback/the-secret-token');
+        \App\Models\Setting::setEncrypted('mpesa_callback_secret', 'the-secret-token');
+        $gateway = app(PaymentGatewayService::class);
+
+        $this->assertNotNull($gateway->validateCallbackDomainOverride('https://example.test/mpesa/callback/the-secret-token'));
+        $this->assertNotNull($gateway->validateCallbackDomainOverride('https://example.test/some/path'));
+        $this->assertNotNull($gateway->validateCallbackDomainOverride('http://example.test'));
+        $this->assertNull($gateway->validateCallbackDomainOverride('https://example.test'));
+        $this->assertNull($gateway->validateCallbackDomainOverride(''));
+    }
+
+    /** The generated callback URL is always exactly one occurrence of the secret, built fresh from the route each time — never a stored, hand-editable string that could be doubled. */
+    public function test_the_generated_callback_url_never_doubles_the_secret(): void
+    {
+        \App\Models\Setting::set('mpesa_callback_domain', 'https://example.test');
         \App\Models\Setting::setEncrypted('mpesa_callback_secret', 'the-secret-token');
 
         Http::fake([
@@ -143,9 +158,16 @@ class SmsWalletTest extends TestCase
 
         app(SmsWalletService::class)->initiateTopUp($landlord->id, $landlord->id, '0712345678', 100);
 
-        Http::assertSent(fn ($request) => str_contains($request->url(), 'stkpush')
-            && $request['CallBackURL'] === 'https://example.test/mpesa/callback/the-secret-token'
-        );
+        Http::assertSent(function ($request) {
+            if (! str_contains($request->url(), 'stkpush')) {
+                return false;
+            }
+
+            $callback = $request['CallBackURL'];
+
+            return $callback === 'https://example.test'.route('mpesa.callback', ['token' => 'the-secret-token'], false)
+                && substr_count($callback, 'the-secret-token') === 1;
+        });
     }
 
     public function test_successful_sms_topup_callback_credits_the_wallet_and_notifies_the_landlord(): void
@@ -357,25 +379,22 @@ class SmsWalletTest extends TestCase
         ]);
     }
 
+    /** The SMS rate + top-ups toggle moved to the SMS module's own settings page (Stage 1-2 item 7) — Admin > Settings > Payments now holds only shared gateway config. */
     public function test_admin_can_set_the_platform_wide_sms_rate(): void
     {
         $this->seed();
         $admin = User::role('admin')->firstOrFail();
 
         Livewire::actingAs($admin)
-            ->test(AdminSettingsIndex::class)
-            ->set('tab', 'payments')
-            ->set('mpesa_env', 'sandbox')
-            ->set('mpesa_consumer_key', 'k')
-            ->set('mpesa_shortcode', '174379')
-            ->set('mpesa_callback_url', 'https://kats.example.test/mpesa/callback')
-            ->set('mpesa_callback_secret', str_repeat('a', 40))
-            ->set('sms_rate_per_message', '1.50')
-            ->call('savePayments')
+            ->test(AdminSmsWalletsIndex::class)
+            ->set('rate', '1.50')
+            ->set('topUpsEnabled', false)
+            ->call('saveSettings')
             ->assertHasNoErrors();
 
-        $this->assertEquals('1.50', \App\Models\Setting::get('sms_rate_per_message'));
+        $this->assertEquals(1.50, (float) \App\Models\Setting::get('sms_rate_per_message'));
         $this->assertEquals(1.50, app(SmsWalletService::class)->rate());
+        $this->assertFalse(app(SmsWalletService::class)->topUpsEnabled());
     }
 
     public function test_landlord_can_initiate_a_wallet_topup_from_the_sms_wallet_page(): void

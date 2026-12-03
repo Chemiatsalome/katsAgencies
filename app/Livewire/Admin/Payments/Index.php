@@ -5,6 +5,7 @@ namespace App\Livewire\Admin\Payments;
 use App\Models\MpesaTransaction;
 use App\Models\User;
 use App\Services\MpesaInvestigationService;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Support\Facades\Auth;
 use InvalidArgumentException;
 use Livewire\Attributes\Layout;
@@ -13,9 +14,8 @@ use Livewire\Component;
 use Livewire\WithPagination;
 
 /**
- * Transaction-level admin visibility — complements Admin\Disbursements\Index
- * (landlord-level payout tracking) with the raw incoming M-Pesa attempts
- * themselves, including ones that never became a Payment at all (failed,
+ * Transaction-level admin visibility into every raw incoming M-Pesa
+ * attempt, including ones that never became a Payment at all (failed,
  * cancelled, or stuck pending/unresolved).
  *
  * Phase 4 audit, Finding 4: extended from read-only to also surface and act
@@ -36,10 +36,19 @@ class Index extends Component
     public string $status = 'all';
 
     #[Url]
+    public string $purpose = 'all';
+
+    #[Url]
     public string $search = '';
 
     #[Url]
     public string $landlordId = 'all';
+
+    #[Url]
+    public string $dateFrom = '';
+
+    #[Url]
+    public string $dateTo = '';
 
     public ?int $resolvingTransactionId = null;
 
@@ -50,6 +59,21 @@ class Index extends Component
     public string $resolveReference = '';
 
     public function updatingStatus(): void
+    {
+        $this->resetPage();
+    }
+
+    public function updatingPurpose(): void
+    {
+        $this->resetPage();
+    }
+
+    public function updatingDateFrom(): void
+    {
+        $this->resetPage();
+    }
+
+    public function updatingDateTo(): void
     {
         $this->resetPage();
     }
@@ -126,7 +150,11 @@ class Index extends Component
                 'escalate' => $service->escalateForManualVerification($transaction, Auth::user(), $this->resolveReason),
                 default => throw new InvalidArgumentException('Unknown resolution action.'),
             };
-        } catch (InvalidArgumentException $e) {
+        } catch (InvalidArgumentException|AuthorizationException $e) {
+            // AuthorizationException reaches here for a direct-collection
+            // rent/deposit transaction — the UI never offers these buttons
+            // for one, but the service re-asserts it independently (defence
+            // in depth), so this must degrade to a form error, not a 500.
             $this->addError('resolveReason', $e->getMessage());
 
             return;
@@ -138,12 +166,34 @@ class Index extends Component
 
     public function render()
     {
+        // tenancy.tenant is deliberately not eager-loaded: this cross-
+        // portfolio list never displays a direct-collection tenant's
+        // identity (see the view), so there's no reason to fetch it either.
         $query = MpesaTransaction::query()
-            ->with(['tenancy.tenant', 'tenancy.house.block.property.landlord', 'landlord', 'statusQueries', 'investigatedBy', 'cancellationRequestedBy', 'landlordResponseBy'])
+            ->with(['tenancy.house.block.property.landlord', 'landlord', 'statusQueries', 'investigatedBy', 'cancellationRequestedBy', 'landlordResponseBy'])
             ->latest('created_at');
 
         if ($this->status !== 'all') {
             $query->where('status', $this->status);
+        }
+
+        // Purpose filter (Stage 1-2 item 10): distinguishes subscription
+        // collections from SMS top-ups from tenant rent/deposit — all share
+        // this one table, so this is the actual separation, not a cosmetic
+        // label. 'rent' bundles the two legacy purposes that aren't their
+        // own distinct business (plain rent charges and null/'deposit').
+        if ($this->purpose === 'rent') {
+            $query->whereNotIn('purpose', ['sms_topup', 'subscription_payment']);
+        } elseif ($this->purpose !== 'all') {
+            $query->where('purpose', $this->purpose);
+        }
+
+        if (filled($this->dateFrom)) {
+            $query->whereDate('created_at', '>=', $this->dateFrom);
+        }
+
+        if (filled($this->dateTo)) {
+            $query->whereDate('created_at', '<=', $this->dateTo);
         }
 
         if ($this->landlordId !== 'all') {
@@ -172,9 +222,16 @@ class Index extends Component
             ->groupBy('status')
             ->pluck('count', 'status');
 
+        $purposeCounts = [
+            'subscription_payment' => MpesaTransaction::where('purpose', 'subscription_payment')->count(),
+            'sms_topup' => MpesaTransaction::where('purpose', 'sms_topup')->count(),
+            'rent' => MpesaTransaction::whereNotIn('purpose', ['sms_topup', 'subscription_payment'])->count(),
+        ];
+
         return view('livewire.admin.payments.index', [
             'transactions' => $transactions,
             'statusCounts' => $statusCounts,
+            'purposeCounts' => $purposeCounts,
             'landlords' => User::role('landlord')->orderBy('name')->get(['id', 'name']),
         ]);
     }

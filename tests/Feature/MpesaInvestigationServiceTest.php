@@ -445,60 +445,78 @@ class MpesaInvestigationServiceTest extends TestCase
         $this->assertNotNull($transaction->payment_id);
     }
 
-    public function test_admin_can_resolve_a_transaction_as_failed_with_an_audit_trail(): void
+    /**
+     * Direct-collection rent/deposit money never touches Kats' account —
+     * the landlord who actually received (or didn't receive) it is the
+     * resolving authority, not Kats admin. See
+     * MpesaInvestigationService::assertCanResolve()'s docblock.
+     */
+    public function test_landlord_can_resolve_their_own_transaction_as_failed_with_an_audit_trail(): void
     {
         $this->seed();
-        $tenancy = Tenancy::active()->with('tenant')->firstOrFail();
-        $admin = User::factory()->create();
-        $admin->syncRoles(['admin']);
+        $tenancy = Tenancy::active()->with('tenant', 'house.block.property')->firstOrFail();
+        $landlord = $tenancy->house->block->property->landlord;
 
-        $transaction = $this->pendingTransaction($tenancy, 'checkout-admin-fail-1');
+        $transaction = $this->pendingTransaction($tenancy, 'checkout-landlord-fail-1');
 
-        $resolved = app(MpesaInvestigationService::class)->resolveAsFailed($transaction, $admin, 'Tenant confirmed by phone the PIN prompt was declined.');
+        $resolved = app(MpesaInvestigationService::class)->resolveAsFailed($transaction, $landlord, 'Tenant confirmed by phone the PIN prompt was declined.');
 
         $this->assertEquals('failed', $resolved->status);
-        $this->assertEquals($admin->id, $resolved->investigated_by);
+        $this->assertEquals($landlord->id, $resolved->investigated_by);
         $this->assertNotNull($resolved->investigated_at);
         $this->assertEquals(MpesaTransaction::OUTCOME_RESOLVED_FAILED, $resolved->investigation_outcome);
     }
 
-    public function test_non_admin_cannot_resolve_a_transaction(): void
+    public function test_tenant_cannot_resolve_a_transaction(): void
     {
         $this->seed();
         $tenancy = Tenancy::active()->firstOrFail();
-        $nonAdmin = User::factory()->create();
-        $nonAdmin->syncRoles(['tenant']);
+        $nonLandlord = User::factory()->create();
+        $nonLandlord->syncRoles(['tenant']);
 
-        $transaction = $this->pendingTransaction($tenancy, 'checkout-admin-authz-1');
+        $transaction = $this->pendingTransaction($tenancy, 'checkout-tenant-authz-1');
 
         $this->expectException(\Illuminate\Auth\Access\AuthorizationException::class);
 
-        app(MpesaInvestigationService::class)->resolveAsFailed($transaction, $nonAdmin, 'Attempted without admin role.');
+        app(MpesaInvestigationService::class)->resolveAsFailed($transaction, $nonLandlord, 'Attempted without landlord access.');
+    }
+
+    /** Kats staff never resolve direct-collection rent/deposit payments — only the receiving landlord can, even though admin bypasses ownership checks everywhere else in this app. */
+    public function test_admin_cannot_resolve_a_direct_collection_rent_transaction(): void
+    {
+        $this->seed();
+        $tenancy = Tenancy::active()->firstOrFail();
+        $admin = User::factory()->create();
+        $admin->syncRoles(['admin']);
+
+        $transaction = $this->pendingTransaction($tenancy, 'checkout-admin-locked-out-1');
+
+        $this->expectException(\Illuminate\Auth\Access\AuthorizationException::class);
+
+        app(MpesaInvestigationService::class)->resolveAsFailed($transaction, $admin, 'Admin attempting to act on a landlord-owned payment.');
     }
 
     public function test_resolving_an_already_finished_transaction_throws_instead_of_overwriting_it(): void
     {
         $this->seed();
-        $tenancy = Tenancy::active()->firstOrFail();
-        $admin = User::factory()->create();
-        $admin->syncRoles(['admin']);
+        $tenancy = Tenancy::active()->with('house.block.property')->firstOrFail();
+        $landlord = $tenancy->house->block->property->landlord;
 
-        $transaction = $this->pendingTransaction($tenancy, 'checkout-admin-already-done-1', [
+        $transaction = $this->pendingTransaction($tenancy, 'checkout-landlord-already-done-1', [
             'status' => 'success',
             'mpesa_receipt_number' => 'ALREADY-REAL',
         ]);
 
         $this->expectException(\InvalidArgumentException::class);
 
-        app(MpesaInvestigationService::class)->resolveAsCancelled($transaction, $admin, 'Should never apply.');
+        app(MpesaInvestigationService::class)->resolveAsCancelled($transaction, $landlord, 'Should never apply.');
     }
 
-    public function test_admin_resolve_as_successful_links_to_an_already_confirmed_payment(): void
+    public function test_landlord_resolve_as_successful_links_to_an_already_confirmed_payment(): void
     {
         $this->seed();
-        $tenancy = Tenancy::active()->with('tenant')->firstOrFail();
-        $admin = User::factory()->create();
-        $admin->syncRoles(['admin']);
+        $tenancy = Tenancy::active()->with('tenant', 'house.block.property')->firstOrFail();
+        $landlord = $tenancy->house->block->property->landlord;
 
         $charge = RentCharge::create([
             'tenancy_id' => $tenancy->id,
@@ -508,13 +526,13 @@ class MpesaInvestigationServiceTest extends TestCase
         $payment = Payment::create([
             'tenancy_id' => $tenancy->id, 'rent_charge_id' => $charge->id,
             'amount' => 5000, 'payment_date' => now()->format('Y-m-d'), 'method' => 'cash',
-            'reference_number' => 'FOUND-ON-STATEMENT-1', 'recorded_by' => $admin->id, 'status' => 'confirmed',
+            'reference_number' => 'FOUND-ON-STATEMENT-1', 'recorded_by' => $landlord->id, 'status' => 'confirmed',
         ]);
 
-        $transaction = $this->pendingTransaction($tenancy, 'checkout-admin-link-success-1');
+        $transaction = $this->pendingTransaction($tenancy, 'checkout-landlord-link-success-1');
 
         $resolved = app(MpesaInvestigationService::class)->resolveAsSuccessful(
-            $transaction, $admin, 'FOUND-ON-STATEMENT-1', 'Landlord found it on their bank statement.'
+            $transaction, $landlord, 'FOUND-ON-STATEMENT-1', 'Found it on my M-Pesa statement.'
         );
 
         $this->assertEquals('success', $resolved->status);
@@ -522,38 +540,36 @@ class MpesaInvestigationServiceTest extends TestCase
         $this->assertEquals(MpesaTransaction::OUTCOME_RESOLVED_SUCCESSFUL, $resolved->investigation_outcome);
     }
 
-    public function test_admin_resolve_as_successful_fails_without_a_matching_confirmed_payment(): void
+    public function test_landlord_resolve_as_successful_fails_without_a_matching_confirmed_payment(): void
     {
         $this->seed();
-        $tenancy = Tenancy::active()->firstOrFail();
-        $admin = User::factory()->create();
-        $admin->syncRoles(['admin']);
+        $tenancy = Tenancy::active()->with('house.block.property')->firstOrFail();
+        $landlord = $tenancy->house->block->property->landlord;
 
-        $transaction = $this->pendingTransaction($tenancy, 'checkout-admin-link-missing-1');
+        $transaction = $this->pendingTransaction($tenancy, 'checkout-landlord-link-missing-1');
 
         $this->expectException(\InvalidArgumentException::class);
 
         app(MpesaInvestigationService::class)->resolveAsSuccessful(
-            $transaction, $admin, 'NO-SUCH-REFERENCE', 'Nothing was actually recorded for this.'
+            $transaction, $landlord, 'NO-SUCH-REFERENCE', 'Nothing was actually recorded for this.'
         );
     }
 
-    public function test_admin_resolve_as_successful_works_for_deposit_transactions_too(): void
+    public function test_landlord_resolve_as_successful_works_for_deposit_transactions_too(): void
     {
         $this->seed();
-        $tenancy = Tenancy::active()->firstOrFail();
-        $admin = User::factory()->create();
-        $admin->syncRoles(['admin']);
+        $tenancy = Tenancy::active()->with('house.block.property')->firstOrFail();
+        $landlord = $tenancy->house->block->property->landlord;
 
         $depositPayment = DepositPayment::create([
             'tenancy_id' => $tenancy->id, 'amount' => 20000, 'payment_date' => now()->format('Y-m-d'),
-            'method' => 'bank', 'reference_number' => 'DEP-FOUND-1', 'recorded_by' => $admin->id, 'status' => 'confirmed',
+            'method' => 'bank', 'reference_number' => 'DEP-FOUND-1', 'recorded_by' => $landlord->id, 'status' => 'confirmed',
         ]);
 
-        $transaction = $this->pendingTransaction($tenancy, 'checkout-admin-link-deposit-1', ['purpose' => 'deposit', 'amount' => 20000]);
+        $transaction = $this->pendingTransaction($tenancy, 'checkout-landlord-link-deposit-1', ['purpose' => 'deposit', 'amount' => 20000]);
 
         $resolved = app(MpesaInvestigationService::class)->resolveAsSuccessful(
-            $transaction, $admin, 'DEP-FOUND-1', 'Confirmed against the bank statement.'
+            $transaction, $landlord, 'DEP-FOUND-1', 'Confirmed against my statement.'
         );
 
         $this->assertEquals('success', $resolved->status);
@@ -561,12 +577,11 @@ class MpesaInvestigationServiceTest extends TestCase
     }
 
     /** Final review, point 2: a reference string matching an unrelated, differently-sized payment must never be accepted as proof this attempt succeeded. */
-    public function test_admin_resolve_as_successful_rejects_a_confirmed_payment_with_a_different_amount(): void
+    public function test_landlord_resolve_as_successful_rejects_a_confirmed_payment_with_a_different_amount(): void
     {
         $this->seed();
-        $tenancy = Tenancy::active()->firstOrFail();
-        $admin = User::factory()->create();
-        $admin->syncRoles(['admin']);
+        $tenancy = Tenancy::active()->with('house.block.property')->firstOrFail();
+        $landlord = $tenancy->house->block->property->landlord;
 
         $charge = RentCharge::create([
             'tenancy_id' => $tenancy->id,
@@ -578,25 +593,24 @@ class MpesaInvestigationServiceTest extends TestCase
             // A genuine but unrelated KSh 500 payment that happens to carry
             // the same reference string by coincidence or typo.
             'amount' => 500, 'payment_date' => now()->format('Y-m-d'), 'method' => 'cash',
-            'reference_number' => 'COINCIDENTAL-REF-1', 'recorded_by' => $admin->id, 'status' => 'confirmed',
+            'reference_number' => 'COINCIDENTAL-REF-1', 'recorded_by' => $landlord->id, 'status' => 'confirmed',
         ]);
 
-        $transaction = $this->pendingTransaction($tenancy, 'checkout-admin-amount-mismatch-1', ['amount' => 5000]);
+        $transaction = $this->pendingTransaction($tenancy, 'checkout-landlord-amount-mismatch-1', ['amount' => 5000]);
 
         $this->expectException(\InvalidArgumentException::class);
 
         app(MpesaInvestigationService::class)->resolveAsSuccessful(
-            $transaction, $admin, 'COINCIDENTAL-REF-1', 'Should be rejected — amounts do not match.'
+            $transaction, $landlord, 'COINCIDENTAL-REF-1', 'Should be rejected — amounts do not match.'
         );
     }
 
     /** Final review, point 2: one real payment can vouch for exactly one stuck transaction, never several. */
-    public function test_admin_resolve_as_successful_rejects_a_payment_already_linked_to_a_different_transaction(): void
+    public function test_landlord_resolve_as_successful_rejects_a_payment_already_linked_to_a_different_transaction(): void
     {
         $this->seed();
-        $tenancy = Tenancy::active()->firstOrFail();
-        $admin = User::factory()->create();
-        $admin->syncRoles(['admin']);
+        $tenancy = Tenancy::active()->with('house.block.property')->firstOrFail();
+        $landlord = $tenancy->house->block->property->landlord;
 
         $charge = RentCharge::create([
             'tenancy_id' => $tenancy->id,
@@ -606,19 +620,76 @@ class MpesaInvestigationServiceTest extends TestCase
         $payment = Payment::create([
             'tenancy_id' => $tenancy->id, 'rent_charge_id' => $charge->id,
             'amount' => 5000, 'payment_date' => now()->format('Y-m-d'), 'method' => 'cash',
-            'reference_number' => 'ALREADY-CLAIMED-1', 'recorded_by' => $admin->id, 'status' => 'confirmed',
+            'reference_number' => 'ALREADY-CLAIMED-1', 'recorded_by' => $landlord->id, 'status' => 'confirmed',
         ]);
 
-        $firstTransaction = $this->pendingTransaction($tenancy, 'checkout-admin-first-claim-1');
-        app(MpesaInvestigationService::class)->resolveAsSuccessful($firstTransaction, $admin, 'ALREADY-CLAIMED-1', 'First, legitimate resolution.');
+        $firstTransaction = $this->pendingTransaction($tenancy, 'checkout-landlord-first-claim-1');
+        app(MpesaInvestigationService::class)->resolveAsSuccessful($firstTransaction, $landlord, 'ALREADY-CLAIMED-1', 'First, legitimate resolution.');
         $this->assertEquals($firstTransaction->id, $payment->fresh()->mpesa_transaction_id);
 
-        $secondTransaction = $this->pendingTransaction($tenancy, 'checkout-admin-second-claim-1');
+        $secondTransaction = $this->pendingTransaction($tenancy, 'checkout-landlord-second-claim-1');
 
         $this->expectException(\InvalidArgumentException::class);
 
         app(MpesaInvestigationService::class)->resolveAsSuccessful(
-            $secondTransaction, $admin, 'ALREADY-CLAIMED-1', 'Should be rejected — already vouching for the first transaction.'
+            $secondTransaction, $landlord, 'ALREADY-CLAIMED-1', 'Should be rejected — already vouching for the first transaction.'
         );
+    }
+
+    /**
+     * Landlord payment resolution must never let a manually-resolved
+     * transaction read identically to a genuine Safaricom callback — the
+     * one place this file guards against a landlord effectively fabricating
+     * a "provider-confirmed" M-Pesa outcome by linking their own manual
+     * Record Payment entry instead.
+     */
+    public function test_a_genuine_provider_callback_and_a_landlord_resolved_link_are_never_labelled_the_same(): void
+    {
+        $this->configureMpesa();
+        $this->seed();
+        $tenancy = Tenancy::active()->with('house.block.property')->firstOrFail();
+        $landlord = $tenancy->house->block->property->landlord;
+
+        // Genuine provider success — a real Safaricom callback, never touched by investigation.
+        $genuine = $this->pendingTransaction($tenancy, 'checkout-genuine-provider-1');
+        app(\App\Http\Controllers\MpesaCallbackController::class)->processResult(
+            'checkout-genuine-provider-1', 0, 'Success',
+            ['CallbackMetadata' => ['Item' => [
+                ['Name' => 'Amount', 'Value' => 5000],
+                ['Name' => 'MpesaReceiptNumber', 'Value' => 'GENUINE-RECEIPT-1'],
+                ['Name' => 'TransactionDate', 'Value' => now()->format('YmdHis')],
+            ]]],
+        );
+        $genuine->refresh();
+
+        $this->assertNull($genuine->investigated_at, 'A real callback must never set investigated_at.');
+        $this->assertEquals('Provider-confirmed', $genuine->investigationState());
+
+        // Landlord-resolved — the stuck transaction is linked to a payment
+        // the landlord recorded themselves, never a callback from Safaricom.
+        $charge = RentCharge::create([
+            'tenancy_id' => $tenancy->id,
+            'period_year' => now()->year, 'period_month' => now()->month,
+            'due_date' => now(), 'amount_expected' => 5000, 'amount_paid' => 0, 'status' => 'unpaid',
+        ]);
+        Payment::create([
+            'tenancy_id' => $tenancy->id, 'rent_charge_id' => $charge->id,
+            'amount' => 5000, 'payment_date' => now()->format('Y-m-d'), 'method' => 'cash',
+            'reference_number' => 'LANDLORD-RESOLVED-1', 'recorded_by' => $landlord->id, 'status' => 'confirmed',
+        ]);
+        $resolved = $this->pendingTransaction($tenancy, 'checkout-landlord-resolved-label-1');
+        $resolved = app(MpesaInvestigationService::class)->resolveAsSuccessful(
+            $resolved, $landlord, 'LANDLORD-RESOLVED-1', 'Found on my M-Pesa statement.'
+        );
+
+        $this->assertNotNull($resolved->investigated_at, 'A landlord-resolved link must always set investigated_at.');
+        $this->assertEquals($landlord->id, $resolved->investigated_by);
+        $this->assertEquals('Resolved after verification', $resolved->investigationState());
+
+        // Both end up status='success', which is exactly why the label —
+        // not the status column — is what must never be ambiguous.
+        $this->assertEquals('success', $genuine->status);
+        $this->assertEquals('success', $resolved->status);
+        $this->assertNotEquals($genuine->investigationState(), $resolved->investigationState());
     }
 }

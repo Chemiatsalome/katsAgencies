@@ -355,7 +355,7 @@ class MpesaRecoveryAndCancellationTest extends TestCase
         );
     }
 
-    public function test_tenant_cannot_request_cancellation_before_ten_minutes(): void
+    public function test_tenant_cannot_request_cancellation_too_soon(): void
     {
         $this->seed();
         $user = $this->makeTenantUser();

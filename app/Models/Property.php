@@ -191,13 +191,24 @@ class Property extends Model
         return (float) $this->purchase_price + (float) $this->initial_renovation_cost + (float) $this->other_acquisition_costs;
     }
 
-    /** Gross rental income over the trailing 12 months (rent collected, not merely expected). */
+    /**
+     * Gross rental income over the trailing 12 months (rent collected, not
+     * merely expected). Excludes a sandbox-era M-Pesa payment, but only
+     * once the gateway is genuinely live — see PropertyFinanceService::
+     * excludingPreProductionSandboxData()'s identical reasoning.
+     */
     public function annualGrossIncome(): float
     {
-        return (float) Payment::genuine()->whereHas(
+        $query = Payment::genuine()->whereHas(
             'tenancy.house.block',
             fn ($q) => $q->where('property_id', $this->id)
-        )->where('payment_date', '>=', now()->subYear())->sum('amount');
+        )->where('payment_date', '>=', now()->subYear());
+
+        if (app(\App\Services\PaymentGatewayService::class)->isProduction()) {
+            $query->whereDoesntHave('mpesaTransaction', fn ($q) => $q->where('environment', 'sandbox'));
+        }
+
+        return (float) $query->sum('amount');
     }
 
     /** Operating expenses over the trailing 12 months. */

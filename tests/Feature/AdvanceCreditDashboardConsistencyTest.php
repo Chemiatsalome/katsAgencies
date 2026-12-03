@@ -12,7 +12,6 @@ use App\Models\RentCharge;
 use App\Models\Tenancy;
 use App\Models\Tenant;
 use App\Models\User;
-use App\Services\DisbursementService;
 use App\Services\PropertyFinanceService;
 use App\Services\TenancyProvisioningService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -273,12 +272,11 @@ class AdvanceCreditDashboardConsistencyTest extends TestCase
         $this->assertEqualsWithDelta(14000.0, $netFromIndex, 0.01, '20,000 due minus the 6,000 surplus.');
     }
 
-    public function test_landlord_dashboard_rendering_never_changes_collection_or_payout_totals(): void
+    public function test_landlord_dashboard_rendering_never_changes_collection_totals(): void
     {
         $this->seed();
         $landlord = User::role('landlord')->firstOrFail();
         $tenancy = $this->createTenancyFor($landlord);
-        $service = app(DisbursementService::class);
 
         $charge = RentCharge::create([
             'tenancy_id' => $tenancy->id, 'period_year' => now()->subMonth()->year, 'period_month' => now()->subMonth()->month,
@@ -287,18 +285,18 @@ class AdvanceCreditDashboardConsistencyTest extends TestCase
         Payment::create([
             'tenancy_id' => $tenancy->id, 'rent_charge_id' => $charge->id,
             'amount' => 33000, 'payment_date' => now()->subMonth(), 'method' => 'mpesa',
-            'collection_mode' => 'platform', 'recorded_by' => $landlord->id,
+            'collection_mode' => 'direct', 'recorded_by' => $landlord->id,
         ]);
         $charge->recalculateStatus();
         $this->assertEquals('advance', $charge->status);
 
-        $beforeOwed = $service->owed($landlord->id);
+        $beforeCollected = (float) Payment::genuine()->where('tenancy_id', $tenancy->id)->sum('amount');
 
         Livewire::actingAs($landlord)->test(LandlordDashboard::class);
 
-        $afterOwed = $service->owed($landlord->id);
+        $afterCollected = (float) Payment::genuine()->where('tenancy_id', $tenancy->id)->sum('amount');
 
-        $this->assertEqualsWithDelta($beforeOwed, $afterOwed, 0.01, 'Rendering the dashboard must never itself change what is owed to the landlord.');
-        $this->assertEqualsWithDelta(33000.0, (float) Payment::genuine()->where('tenancy_id', $tenancy->id)->sum('amount'), 0.01);
+        $this->assertEqualsWithDelta($beforeCollected, $afterCollected, 0.01, 'Rendering the dashboard must never itself change what has been collected.');
+        $this->assertEqualsWithDelta(33000.0, $afterCollected, 0.01);
     }
 }

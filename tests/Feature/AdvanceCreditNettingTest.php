@@ -11,7 +11,6 @@ use App\Models\RentCharge;
 use App\Models\Tenancy;
 use App\Models\Tenant;
 use App\Models\User;
-use App\Services\DisbursementService;
 use App\Services\PaymentAllocationService;
 use App\Services\PropertyFinanceService;
 use App\Services\ReportService;
@@ -433,8 +432,8 @@ class AdvanceCreditNettingTest extends TestCase
             'amount' => 20010.33, 'payment_date' => now()->subMonths(2), 'method' => 'mpesa', 'recorded_by' => $landlord->id,
         ]);
         $priorMonth->recalculateStatus();
-        // Same +/-0.01 float-precision tolerance DepositService/
-        // DisbursementService already use for decimal-cast money math.
+        // Same +/-0.01 float-precision tolerance DepositService already
+        // uses for decimal-cast money math.
         $this->assertEqualsWithDelta(10.33, $tenancy->advanceCreditAvailable(), 0.01);
 
         $older = RentCharge::create([
@@ -472,15 +471,11 @@ class AdvanceCreditNettingTest extends TestCase
         $this->assertEqualsWithDelta(10.33, $breakdown->sum('credit_applied'), 0.01);
     }
 
-    public function test_advance_credit_never_reduces_genuine_collections_or_landlord_payout_owed_amount(): void
+    public function test_advance_credit_never_reduces_genuine_collections(): void
     {
         $this->seed();
         $landlord = User::role('landlord')->firstOrFail();
         $tenancy = $this->createTenancyFor($landlord);
-        $service = app(DisbursementService::class);
-
-        $before = $service->owed($landlord->id);
-        $beforeCollected = $service->collectedViaMpesa($landlord->id);
 
         $charge = RentCharge::create([
             'tenancy_id' => $tenancy->id,
@@ -494,17 +489,15 @@ class AdvanceCreditNettingTest extends TestCase
         Payment::create([
             'tenancy_id' => $tenancy->id, 'rent_charge_id' => $charge->id,
             'amount' => 30000, 'payment_date' => now()->subMonth(), 'method' => 'mpesa',
-            'collection_mode' => 'platform', 'recorded_by' => $landlord->id,
+            'collection_mode' => 'direct', 'recorded_by' => $landlord->id,
         ]);
         $charge->recalculateStatus();
         $this->assertEquals('advance', $charge->status);
 
         // The RentCharge ledger shows a 10,000 surplus, but the real money
-        // collected — and therefore what Kats owes this landlord — is the
-        // full 30,000 Safaricom actually settled. Tier 1 is a read-only
-        // reporting layer; it must never reach into this ledger.
-        $this->assertEquals(30000.0, round($service->collectedViaMpesa($landlord->id) - $beforeCollected, 2));
-        $this->assertEquals(30000.0, round($service->owed($landlord->id) - $before, 2));
+        // collected is the full 30,000 Safaricom actually settled. Tier 1
+        // is a read-only reporting layer; it must never reach into this
+        // ledger.
         $this->assertEquals(30000.0, (float) Payment::genuine()->where('tenancy_id', $tenancy->id)->sum('amount'));
     }
 

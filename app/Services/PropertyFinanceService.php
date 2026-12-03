@@ -10,6 +10,7 @@ use App\Models\Payment;
 use App\Models\Property;
 use App\Models\RentCharge;
 use App\Models\Tenancy;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 
@@ -19,6 +20,25 @@ class PropertyFinanceService
     public function tenancyIdsFor(Collection $propertyIds): Collection
     {
         return Tenancy::whereHas('house.block', fn ($q) => $q->whereIn('property_id', $propertyIds))->pluck('id');
+    }
+
+    /**
+     * Excludes a payment whose M-Pesa transaction was made in sandbox mode —
+     * but only once the gateway is genuinely live (PaymentGatewayService::
+     * isProduction()). This app is currently, legitimately, still running
+     * in sandbox for real pre-launch testing, so applying this
+     * unconditionally would make these "real money collected" totals read
+     * zero right now — the protection this exists for (a pre-launch test
+     * payment never counting as real revenue) only matters once production
+     * traffic exists to protect from it.
+     */
+    private function excludingPreProductionSandboxData(Builder $query): Builder
+    {
+        if (! app(PaymentGatewayService::class)->isProduction()) {
+            return $query;
+        }
+
+        return $query->whereDoesntHave('mpesaTransaction', fn ($q) => $q->where('environment', 'sandbox'));
     }
 
     public function expectedRent(Collection $tenancyIds, int $year, int $month): float
@@ -41,30 +61,56 @@ class PropertyFinanceService
      */
     public function collectedRent(Collection $tenancyIds, int $year, int $month, ?int $throughDay = null): float
     {
-        return (float) Payment::genuine()
-            ->whereIn('tenancy_id', $tenancyIds)
-            ->whereHas('rentCharge', fn ($q) => $q->forPeriod($year, $month))
-            ->when($throughDay, function ($q) use ($year, $month, $throughDay) {
-                $cutoff = Carbon::create($year, $month, min($throughDay, Carbon::create($year, $month)->daysInMonth));
-                $q->where('payment_date', '<=', $cutoff);
-            })
-            ->sum('amount');
+        return (float) $this->excludingPreProductionSandboxData(
+            Payment::genuine()
+                ->whereIn('tenancy_id', $tenancyIds)
+                ->whereHas('rentCharge', fn ($q) => $q->forPeriod($year, $month))
+                ->when($throughDay, function ($q) use ($year, $month, $throughDay) {
+                    $cutoff = Carbon::create($year, $month, min($throughDay, Carbon::create($year, $month)->daysInMonth));
+                    $q->where('payment_date', '<=', $cutoff);
+                })
+        )->sum('amount');
     }
 
     /**
-     * Rent collected for the period specifically via M-Pesa — i.e. money that
-     * landed in Kats Agencies' own paybill and is held pending disbursement
-     * to the landlord, as distinct from cash/bank rent the landlord already
-     * has in hand directly. Excludes `opening_balance` the same as
-     * collectedRent() for the same reason.
+     * Rent collected for the period specifically via M-Pesa — restricted to
+     * genuinely gateway-confirmed payments (`collection_mode` set by a real
+     * Safaricom callback, either 'direct' into the landlord's own shortcode
+     * or the discontinued legacy 'platform' mode), never a payment that was
+     * only manually recorded with "mpesa" chosen as the method (Record
+     * Payment never sets `collection_mode`, regardless of method — see
+     * RecordPayment::save()). Conflating the two would let an unverified,
+     * self-reported figure inflate what's meant to be the API-confirmed
+     * total. Excludes `opening_balance` the same as collectedRent() for the
+     * same reason.
      */
     public function collectedViaMpesa(Collection $tenancyIds, int $year, int $month): float
     {
-        return (float) Payment::genuine()
-            ->whereIn('tenancy_id', $tenancyIds)
-            ->where('method', 'mpesa')
-            ->whereHas('rentCharge', fn ($q) => $q->forPeriod($year, $month))
-            ->sum('amount');
+        return (float) $this->excludingPreProductionSandboxData(
+            Payment::genuine()
+                ->whereIn('tenancy_id', $tenancyIds)
+                ->where('method', 'mpesa')
+                ->whereNotNull('collection_mode')
+                ->whereHas('rentCharge', fn ($q) => $q->forPeriod($year, $month))
+        )->sum('amount');
+    }
+
+    /**
+     * All-time rent collected directly into the landlord's own M-Pesa
+     * shortcode — never Kats' to hold. Same `collection_mode` discriminator
+     * as collectedViaMpesa() above; narrowed to 'direct' specifically since,
+     * unlike that method, this is shown to the landlord as their own
+     * verified collection total and must never include the discontinued
+     * legacy 'platform' mode (money that, historically, did pass through
+     * Kats' own paybill first).
+     */
+    public function collectedDirectlyAllTime(Collection $tenancyIds): float
+    {
+        return (float) $this->excludingPreProductionSandboxData(
+            Payment::genuine()
+                ->whereIn('tenancy_id', $tenancyIds)
+                ->where('collection_mode', 'direct')
+        )->sum('amount');
     }
 
     /**

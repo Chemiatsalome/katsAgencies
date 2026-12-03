@@ -4,8 +4,6 @@ namespace Tests\Feature;
 
 use App\Livewire\Admin\Payments\Index;
 use App\Models\MpesaTransaction;
-use App\Models\Payment;
-use App\Models\RentCharge;
 use App\Models\Tenancy;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -20,6 +18,15 @@ use Tests\TestCase;
  * The service's own authorisation/locking/audit-trail guarantees are
  * covered directly in MpesaInvestigationServiceTest; this file covers the
  * Livewire wiring (route access, the resolve-dialog flow, validation).
+ *
+ * Privacy/authority revision: Kats is only the actual recipient for
+ * subscription_payment/sms_topup, so admin's resolve actions (Mark
+ * successful/failed/cancelled) here are scoped to those purposes only —
+ * rent/deposit (always direct-collection) resolve through the landlord's
+ * own MpesaInvestigation page instead, covered in
+ * LandlordMpesaInvestigationResponseTest. `requery()` stays available to
+ * admin for every purpose (a read-only Safaricom status check reveals no
+ * tenant identity on its own).
  */
 class AdminMpesaInvestigationTest extends TestCase
 {
@@ -41,24 +48,25 @@ class AdminMpesaInvestigationTest extends TestCase
         $this->actingAs($landlord)->get(route('admin.payments.index'))->assertForbidden();
     }
 
-    public function test_admin_can_mark_a_stuck_transaction_failed_with_a_reason(): void
+    public function test_admin_can_mark_a_stuck_subscription_payment_failed_with_a_reason(): void
     {
         $this->seed();
         $admin = $this->admin();
-        $tenancy = Tenancy::active()->firstOrFail();
+        $landlord = User::role('landlord')->firstOrFail();
 
         $transaction = MpesaTransaction::create([
-            'tenancy_id' => $tenancy->id,
-            'initiated_by' => User::factory()->create()->id,
+            'landlord_id' => $landlord->id,
+            'initiated_by' => $landlord->id,
             'phone' => '254712345678',
             'amount' => 4000,
+            'purpose' => 'subscription_payment',
             'checkout_request_id' => 'checkout-admin-ui-fail-1',
             'status' => 'pending',
         ]);
 
         Livewire::actingAs($admin)->test(Index::class)
             ->call('startResolve', $transaction->id, 'failed')
-            ->set('resolveReason', 'Tenant confirmed by phone they declined the PIN prompt.')
+            ->set('resolveReason', 'Landlord confirmed by phone they declined the PIN prompt.')
             ->call('confirmResolve')
             ->assertHasNoErrors();
 
@@ -70,13 +78,14 @@ class AdminMpesaInvestigationTest extends TestCase
     {
         $this->seed();
         $admin = $this->admin();
-        $tenancy = Tenancy::active()->firstOrFail();
+        $landlord = User::role('landlord')->firstOrFail();
 
         $transaction = MpesaTransaction::create([
-            'tenancy_id' => $tenancy->id,
-            'initiated_by' => User::factory()->create()->id,
+            'landlord_id' => $landlord->id,
+            'initiated_by' => $landlord->id,
             'phone' => '254712345678',
             'amount' => 4000,
+            'purpose' => 'subscription_payment',
             'checkout_request_id' => 'checkout-admin-ui-noreason-1',
             'status' => 'pending',
         ]);
@@ -90,7 +99,13 @@ class AdminMpesaInvestigationTest extends TestCase
         $this->assertEquals('pending', $transaction->fresh()->status);
     }
 
-    public function test_resolve_as_successful_requires_a_reference_and_rejects_an_unmatched_one(): void
+    /**
+     * Kats never resolves a direct-collection rent/deposit transaction —
+     * even with the dialog open and a reason typed, the service rejects an
+     * admin actor outright. Covers both the authorization-exception path
+     * (surfaced as a form error, not a 500) and that nothing changes.
+     */
+    public function test_admin_cannot_resolve_a_rent_transaction_even_via_the_dialog(): void
     {
         $this->seed();
         $admin = $this->admin();
@@ -101,61 +116,17 @@ class AdminMpesaInvestigationTest extends TestCase
             'initiated_by' => User::factory()->create()->id,
             'phone' => '254712345678',
             'amount' => 4000,
-            'checkout_request_id' => 'checkout-admin-ui-success-1',
+            'checkout_request_id' => 'checkout-admin-ui-locked-out-1',
             'status' => 'pending',
         ]);
 
         Livewire::actingAs($admin)->test(Index::class)
-            ->call('startResolve', $transaction->id, 'successful')
-            ->set('resolveReason', 'Found on statement.')
-            ->set('resolveReference', '')
-            ->call('confirmResolve')
-            ->assertHasErrors('resolveReference');
-
-        Livewire::actingAs($admin)->test(Index::class)
-            ->call('startResolve', $transaction->id, 'successful')
-            ->set('resolveReason', 'Found on statement.')
-            ->set('resolveReference', 'NOT-RECORDED-ANYWHERE')
+            ->call('startResolve', $transaction->id, 'failed')
+            ->set('resolveReason', 'Admin should not be able to do this.')
             ->call('confirmResolve')
             ->assertHasErrors('resolveReason');
 
         $this->assertEquals('pending', $transaction->fresh()->status);
-    }
-
-    public function test_resolve_as_successful_succeeds_once_a_matching_confirmed_payment_exists(): void
-    {
-        $this->seed();
-        $admin = $this->admin();
-        $tenancy = Tenancy::active()->firstOrFail();
-
-        $charge = RentCharge::create([
-            'tenancy_id' => $tenancy->id,
-            'period_year' => now()->year, 'period_month' => now()->month,
-            'due_date' => now(), 'amount_expected' => 4000, 'amount_paid' => 0, 'status' => 'unpaid',
-        ]);
-        Payment::create([
-            'tenancy_id' => $tenancy->id, 'rent_charge_id' => $charge->id,
-            'amount' => 4000, 'payment_date' => now()->format('Y-m-d'), 'method' => 'cash',
-            'reference_number' => 'MATCHED-REF-1', 'recorded_by' => $admin->id, 'status' => 'confirmed',
-        ]);
-
-        $transaction = MpesaTransaction::create([
-            'tenancy_id' => $tenancy->id,
-            'initiated_by' => User::factory()->create()->id,
-            'phone' => '254712345678',
-            'amount' => 4000,
-            'checkout_request_id' => 'checkout-admin-ui-success-2',
-            'status' => 'pending',
-        ]);
-
-        Livewire::actingAs($admin)->test(Index::class)
-            ->call('startResolve', $transaction->id, 'successful')
-            ->set('resolveReason', 'Found on statement.')
-            ->set('resolveReference', 'MATCHED-REF-1')
-            ->call('confirmResolve')
-            ->assertHasNoErrors();
-
-        $this->assertEquals('success', $transaction->fresh()->status);
     }
 
     public function test_admin_requery_records_history_and_shows_a_status_message(): void
@@ -216,5 +187,29 @@ class AdminMpesaInvestigationTest extends TestCase
         $html = Livewire::actingAs($admin)->test(Index::class)->html();
 
         $this->assertStringNotContainsString('Mark successful', $html);
+    }
+
+    /** Same as the sms_topup case above, but for rent/deposit — and the tenant's identity must not be printed into the page at all. */
+    public function test_resolution_actions_and_tenant_identity_are_not_offered_for_rent_deposit_rows(): void
+    {
+        $this->seed();
+        $admin = $this->admin();
+        $tenancy = Tenancy::active()->with('tenant')->firstOrFail();
+
+        MpesaTransaction::create([
+            'tenancy_id' => $tenancy->id,
+            'initiated_by' => User::factory()->create()->id,
+            'phone' => '254712345678',
+            'amount' => 4000,
+            'checkout_request_id' => 'checkout-admin-ui-redacted-1',
+            'status' => 'pending',
+        ]);
+
+        $html = Livewire::actingAs($admin)->test(Index::class)->html();
+
+        $this->assertStringNotContainsString('Mark successful', $html);
+        $this->assertStringNotContainsString('Mark failed', $html);
+        $this->assertStringNotContainsString('Mark cancelled', $html);
+        $this->assertStringNotContainsString($tenancy->tenant->name, $html);
     }
 }

@@ -6,6 +6,7 @@ use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 use Spatie\Activitylog\LogOptions;
 use Spatie\Activitylog\Traits\LogsActivity;
 
@@ -48,6 +49,12 @@ class DepositPayment extends Model
     public function scopeConfirmed(Builder $query): Builder
     {
         return $query->where('status', 'confirmed');
+    }
+
+    /** The reverse of MpesaTransaction::deposit_payment_id — that column is the only link between the two, so this is deliberately a HasOne, not a BelongsTo. */
+    public function mpesaTransaction(): HasOne
+    {
+        return $this->hasOne(MpesaTransaction::class, 'deposit_payment_id');
     }
 
     public function scopeAwaitingConfirmation(Builder $query): Builder

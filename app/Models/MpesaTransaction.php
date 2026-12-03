@@ -9,8 +9,9 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 
 #[Fillable([
     'tenancy_id', 'landlord_id', 'rent_charge_id', 'initiated_by', 'phone', 'amount', 'purpose', 'collection_mode',
-    'merchant_request_id', 'checkout_request_id', 'status', 'result_code',
-    'result_desc', 'mpesa_receipt_number', 'transaction_date', 'payment_id', 'deposit_payment_id', 'raw_callback',
+    'merchant_request_id', 'checkout_request_id', 'status', 'environment', 'result_code',
+    'result_desc', 'mpesa_receipt_number', 'transaction_date', 'payment_id', 'deposit_payment_id',
+    'subscription_payment_id', 'raw_callback',
     'last_queried_at', 'cancellation_requested_at', 'cancellation_requested_by',
     'investigated_at', 'investigated_by', 'investigation_outcome', 'investigation_notes', 'investigation_reference',
     'landlord_response', 'landlord_response_at', 'landlord_response_by',
@@ -73,6 +74,12 @@ class MpesaTransaction extends Model
     public function depositPayment(): BelongsTo
     {
         return $this->belongsTo(DepositPayment::class);
+    }
+
+    /** Only set for purpose 'subscription_payment' — the Kats subscription-fee ledger this STK push belongs to, never Payment/DepositPayment. */
+    public function subscriptionPayment(): BelongsTo
+    {
+        return $this->belongsTo(SubscriptionPayment::class);
     }
 
     public function cancellationRequestedBy(): BelongsTo
@@ -145,7 +152,19 @@ class MpesaTransaction extends Model
     public function investigationState(): string
     {
         return match (true) {
-            $this->status === 'success' => 'Successfully resolved',
+            // Every terminal status follows the same rule: investigated_at
+            // set means a human (landlord or admin, per assertCanResolve())
+            // closed this out by linking/declaring it — never Safaricom's
+            // own callback. Conflating the two here would let a manually
+            // resolved transaction read identically to a genuine provider
+            // confirmation, exactly the ambiguity landlord-resolution
+            // authority must never create (see
+            // MpesaInvestigationService::resolveAsSuccessful()'s own
+            // docblock — it only ever links to an already-independently-
+            // recorded payment, never fabricates a provider confirmation).
+            $this->status === 'success' => $this->investigated_at
+                ? 'Resolved after verification'
+                : 'Provider-confirmed',
             in_array($this->status, ['failed', 'cancelled'], true) => $this->investigated_at
                 ? 'Resolved after verification'
                 : ($this->status === 'cancelled' ? 'Cancelled' : 'Failed'),

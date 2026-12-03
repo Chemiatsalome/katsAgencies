@@ -7,6 +7,8 @@ use App\Services\MpesaInvestigationService;
 use Illuminate\Console\Attributes\Description;
 use Illuminate\Console\Attributes\Signature;
 use Illuminate\Console\Command;
+use Illuminate\Support\Facades\Log;
+use Throwable;
 
 /**
  * Closes the one real reconciliation gap in the whole M-Pesa flow: a
@@ -38,9 +40,26 @@ class ReconcileStuckMpesaTransactions extends Command
 
         $resolved = 0;
         $escalated = 0;
+        $failed = 0;
 
         foreach ($stuck as $transaction) {
-            $query = $investigation->queryAndInterpret($transaction, 'reconciliation');
+            // A single transaction whose fulfillment throws (e.g. a ledger
+            // allocation error after Safaricom already confirmed success)
+            // must never abort the rest of this batch — every other stuck
+            // transaction in the run would otherwise go unreconciled, and
+            // the same transaction would keep leading the batch and
+            // re-throwing on every subsequent 5-minute run, indefinitely.
+            try {
+                $query = $investigation->queryAndInterpret($transaction, 'reconciliation');
+            } catch (Throwable $e) {
+                $failed++;
+                Log::error('M-Pesa reconciliation failed for a transaction', [
+                    'transaction_id' => $transaction->id,
+                    'error' => $e->getMessage(),
+                ]);
+
+                continue;
+            }
 
             if (in_array($query->interpreted_as, ['sms_topup_credited', 'provider_result_applied'], true)) {
                 $resolved++;
@@ -68,7 +87,7 @@ class ReconcileStuckMpesaTransactions extends Command
             }
         }
 
-        $this->info("Reconciled {$resolved}, escalated {$escalated} for manual verification.");
+        $this->info("Reconciled {$resolved}, escalated {$escalated}, failed {$failed}.");
 
         return self::SUCCESS;
     }

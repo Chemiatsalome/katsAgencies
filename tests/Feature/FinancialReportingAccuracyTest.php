@@ -119,6 +119,23 @@ class FinancialReportingAccuracyTest extends TestCase
         $this->assertEquals(10000.0, $collected);
     }
 
+    /**
+     * Date-boundary bug (same category as RentCreditAllocationServiceTest's
+     * — see that file's monthsAgo() docblock): Admin\Dashboard computes
+     * collectedTrend as null whenever last month's comparable collection is
+     * 0 (an undefined "% change from zero", never a fabricated number — see
+     * its own `$collectedLastMonthToDate > 0 ? ... : null` guard). This
+     * test used to make last month's charge *entirely* an opening-balance
+     * payment (correctly excluded from "real" collections), which left
+     * $collectedLastMonthToDate at exactly 0 unless some unrelated seeded
+     * payment for this exact shared tenancy happened to fall within
+     * collectedRent()'s throughDay(today's day-of-month) cutoff for last
+     * month — true often enough deep into a month, false early in one (e.g.
+     * every 1st-3rd), silently reducing this to zero assertions ("risky")
+     * on exactly those days. A genuine, same-day-of-month payment now
+     * guarantees a real, non-zero baseline every single time, so the
+     * assertion that actually matters here always runs.
+     */
     public function test_admin_dashboard_collected_trend_is_not_distorted_by_opening_balance(): void
     {
         $this->seed();
@@ -126,7 +143,9 @@ class FinancialReportingAccuracyTest extends TestCase
         $admin = User::role('admin')->firstOrFail();
         $tenancy = Tenancy::active()->firstOrFail();
 
-        // Last month: entirely an opening-balance assumption — not real money.
+        // Last month: a real payment (the genuine baseline collectedTrend
+        // compares against) plus a separate opening-balance assumption on
+        // the same charge — not real money, must never inflate that baseline.
         $lastMonth = now()->subMonthNoOverflow();
         $lastCharge = RentCharge::create([
             'tenancy_id' => $tenancy->id, 'period_year' => $lastMonth->year, 'period_month' => $lastMonth->month,
@@ -134,11 +153,20 @@ class FinancialReportingAccuracyTest extends TestCase
         ]);
         Payment::create([
             'tenancy_id' => $tenancy->id, 'rent_charge_id' => $lastCharge->id, 'amount' => 10000,
+            // startOfMonth(), never "today, one month back" — collectedRent()'s
+            // throughDay cutoff for last month is capped at *today's*
+            // day-of-month, and the 1st is within that cutoff no matter what
+            // day today is (even the 1st itself).
+            'payment_date' => $lastMonth->copy()->startOfMonth(), 'method' => 'cash', 'source' => 'manual_entry',
+        ]);
+        Payment::create([
+            'tenancy_id' => $tenancy->id, 'rent_charge_id' => $lastCharge->id, 'amount' => 5000,
             'payment_date' => $lastMonth->copy()->startOfMonth(), 'method' => 'other', 'source' => 'opening_balance',
         ]);
         $lastCharge->recalculateStatus();
 
-        // This month: a real manual payment of the same size.
+        // This month: a real manual payment of the same size as last
+        // month's genuine (non-opening-balance) payment.
         $thisCharge = RentCharge::create([
             'tenancy_id' => $tenancy->id, 'period_year' => now()->year, 'period_month' => now()->month,
             'due_date' => now(), 'amount_expected' => 10000, 'amount_paid' => 0, 'status' => 'unpaid',
@@ -154,11 +182,11 @@ class FinancialReportingAccuracyTest extends TestCase
 
         // Real collections are equal (10,000 vs 10,000) once the fabricated
         // opening-balance credit is excluded — trend should read ~0%, not a
-        // huge artificial swing.
-        $trend = $data['collectedTrend'];
-        if ($trend !== null) {
-            $this->assertLessThan(50, abs($trend), 'Trend should not show a huge swing caused by a non-cash opening-balance payment.');
-        }
+        // huge artificial swing (which is exactly what including the extra
+        // 5,000 ghost credit in last month's baseline would produce: a
+        // ~33% apparent *decline* this month that never actually happened).
+        $this->assertNotNull($data['collectedTrend'], 'A genuine, same-day-of-month last-month payment must always produce a comparable (non-null) trend.');
+        $this->assertLessThan(5, abs($data['collectedTrend']), 'Trend should read ~0%, not a swing caused by a non-cash opening-balance payment.');
     }
 
     public function test_platform_overview_monthly_outstanding_is_not_double_counted_against_opening_balance(): void

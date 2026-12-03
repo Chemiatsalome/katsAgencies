@@ -7,7 +7,8 @@
             <p class="text-sm text-brand-slate max-w-2xl">
                 Every M-Pesa payment attempt across the platform — both Kats' own paybill and landlords' direct
                 collection — whether or not it ever became a confirmed payment. Use this to spot stuck, failed or
-                unmatched transactions. For payout-level tracking, see <a href="{{ route('admin.disbursements.index') }}" wire:navigate class="text-teal hover:underline">Disbursements</a> instead.
+                unmatched transactions. Direct-collection rent/deposit money is never Kats revenue and is resolved
+                directly by the landlord who received it (see each row's Investigation status).
             </p>
 
             <div class="flex flex-wrap items-center gap-2">
@@ -19,6 +20,20 @@
                         {{ $label }}
                         @if ($value !== 'all' && ($statusCounts[$value] ?? 0) > 0)
                             <span class="ms-1 opacity-75">{{ $statusCounts[$value] }}</span>
+                        @endif
+                    </button>
+                @endforeach
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2">
+                @foreach (['all' => 'All Purposes', 'rent' => 'Tenant Rent/Deposit', 'subscription_payment' => 'Subscriptions', 'sms_topup' => 'SMS Top-Ups'] as $value => $label)
+                    <button
+                        wire:click="$set('purpose', '{{ $value }}')"
+                        class="px-3 py-1.5 rounded-full text-xs font-medium border {{ $purpose === $value ? 'bg-navy text-white border-navy' : 'bg-white text-brand-slate border-brand-border hover:border-navy' }}"
+                    >
+                        {{ $label }}
+                        @if ($value !== 'all' && ($purposeCounts[$value] ?? 0) > 0)
+                            <span class="ms-1 opacity-75">{{ $purposeCounts[$value] }}</span>
                         @endif
                     </button>
                 @endforeach
@@ -37,6 +52,8 @@
                         <option value="{{ $landlord->id }}">{{ $landlord->name }}</option>
                     @endforeach
                 </select>
+                <label class="text-xs text-brand-slate">From <input type="date" wire:model.live="dateFrom" class="rounded-md border-brand-border text-sm"></label>
+                <label class="text-xs text-brand-slate">To <input type="date" wire:model.live="dateTo" class="rounded-md border-brand-border text-sm"></label>
             </div>
 
             @if (session('status'))
@@ -44,6 +61,7 @@
             @endif
 
             <div class="bg-white shadow-sm rounded-lg border border-brand-border overflow-hidden">
+                <div class="overflow-x-auto">
                 <table class="min-w-full divide-y divide-brand-border text-sm">
                     <thead class="bg-offwhite">
                         <tr class="text-left text-xs font-medium text-brand-slate uppercase tracking-wide">
@@ -64,9 +82,13 @@
                                 <td class="px-4 py-3">
                                     @if ($t->purpose === 'sms_topup')
                                         <span class="px-2 py-0.5 rounded-full text-xs font-medium bg-navy-light text-navy">SMS Wallet Top-up</span>
+                                    @elseif ($t->purpose === 'subscription_payment')
+                                        <span class="px-2 py-0.5 rounded-full text-xs font-medium bg-navy-light text-navy">Subscription</span>
                                     @elseif ($t->tenancy)
-                                        <div class="font-medium text-charcoal">{{ $t->tenancy->tenant?->name ?? '—' }}</div>
-                                        <div class="text-xs text-brand-slate">{{ $t->tenancy->house?->house_number }} · {{ $t->tenancy->house?->block?->property?->name }}</div>
+                                        {{-- Direct collection: this money never touched Kats' account, and
+                                             resolving it is the landlord's call, not admin's — so the specific
+                                             tenant's identity is never surfaced on this cross-portfolio list. --}}
+                                        <span class="text-xs text-brand-slate">Direct-collection tenant payment</span>
                                     @else
                                         <span class="text-brand-slate">—</span>
                                     @endif
@@ -106,12 +128,18 @@
                                     @if ($t->purpose !== 'sms_topup' && ! $t->isFinished())
                                         <div class="flex flex-wrap items-center gap-2 mt-2">
                                             <button wire:click="requery({{ $t->id }})" class="text-xs text-teal hover:underline">Re-query</button>
-                                            <button wire:click="startResolve({{ $t->id }}, 'successful')" class="text-xs text-teal hover:underline">Mark successful</button>
-                                            <button wire:click="startResolve({{ $t->id }}, 'failed')" class="text-xs text-danger hover:underline">Mark failed</button>
-                                            <button wire:click="startResolve({{ $t->id }}, 'cancelled')" class="text-xs text-danger hover:underline">Mark cancelled</button>
-                                            @unless ($t->needsManualVerification())
-                                                <button wire:click="startResolve({{ $t->id }}, 'escalate')" class="text-xs text-warning hover:underline">Escalate</button>
-                                            @endunless
+                                            @if ($t->purpose === 'subscription_payment')
+                                                <button wire:click="startResolve({{ $t->id }}, 'successful')" class="text-xs text-teal hover:underline">Mark successful</button>
+                                                <button wire:click="startResolve({{ $t->id }}, 'failed')" class="text-xs text-danger hover:underline">Mark failed</button>
+                                                <button wire:click="startResolve({{ $t->id }}, 'cancelled')" class="text-xs text-danger hover:underline">Mark cancelled</button>
+                                                @unless ($t->needsManualVerification())
+                                                    <button wire:click="startResolve({{ $t->id }}, 'escalate')" class="text-xs text-warning hover:underline">Escalate</button>
+                                                @endunless
+                                            @else
+                                                {{-- Direct collection: the landlord who actually received this
+                                                     resolves it from their own M-Pesa Investigation page, not here. --}}
+                                                <span class="text-xs text-brand-slate">Resolved directly by the landlord</span>
+                                            @endif
                                         </div>
                                     @endif
                                 </td>
@@ -123,6 +151,7 @@
                         @endforelse
                     </tbody>
                 </table>
+                </div>
             </div>
 
             {{ $transactions->links() }}

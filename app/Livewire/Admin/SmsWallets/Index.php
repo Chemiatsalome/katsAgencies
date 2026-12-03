@@ -43,6 +43,36 @@ class Index extends Component
 
     public string $resolveNote = '';
 
+    // --- SMS module's own settings (Stage 1-2 item 7) — moved here from
+    // Admin > Settings > Payments, which should only ever hold shared
+    // gateway config, never a product-specific business rate/toggle.
+    public string $rate = '';
+
+    public bool $topUpsEnabled = true;
+
+    public function mount(): void
+    {
+        $wallet = app(SmsWalletService::class);
+        $this->rate = (string) $wallet->rate();
+        $this->topUpsEnabled = $wallet->topUpsEnabled();
+    }
+
+    public function saveSettings(): void
+    {
+        abort_unless(Auth::user()->hasRole('admin'), 403);
+
+        $data = $this->validate([
+            'rate' => ['required', 'numeric', 'min:0'],
+            'topUpsEnabled' => ['boolean'],
+        ]);
+
+        $wallet = app(SmsWalletService::class);
+        $wallet->setRate((float) $data['rate']);
+        $wallet->setTopUpsEnabled((bool) $data['topUpsEnabled']);
+
+        session()->flash('status', 'SMS settings saved.');
+    }
+
     public function startResolve(int $notificationId, string $action): void
     {
         $this->resetErrorBag();
@@ -107,7 +137,6 @@ class Index extends Component
 
         return view('livewire.admin.sms-wallets.index', [
             'landlords' => $landlords,
-            'rate' => $wallet->rate(),
             'totalNeedsReconciliation' => AppNotification::needsSmsReconciliation()->count(),
             // Capped rather than paginated — this is meant to stay rare; a
             // sustained backlog past this many is itself a signal something

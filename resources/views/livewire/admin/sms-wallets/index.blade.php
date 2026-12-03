@@ -14,13 +14,27 @@
                 </div>
             @endif
 
-            <p class="text-sm text-brand-slate max-w-2xl">
-                SMS rent reminders are an optional, self-serve add-on — a landlord tops up their own prepaid balance
-                via Kats' own M-Pesa paybill, charged at
-                <span class="font-medium text-charcoal">KSh {{ number_format($rate, 2) }} per message</span>
-                (set in <a href="{{ route('admin.settings.index', ['tab' => 'payments']) }}" wire:navigate class="text-teal hover:underline">Settings → Payments</a>).
-                This view is read-only — a balance only ever changes via a real top-up or a real SMS sent.
-            </p>
+            <div class="bg-white shadow-sm rounded-lg border border-brand-border p-5 max-w-xl space-y-3">
+                <h3 class="text-sm font-semibold text-charcoal">SMS Settings</h3>
+                <p class="text-xs text-brand-slate">
+                    SMS rent reminders are an optional, self-serve add-on — a landlord tops up their own prepaid balance
+                    via Kats' shared platform M-Pesa gateway (configured under
+                    <a href="{{ route('admin.settings.index', ['tab' => 'payments']) }}" wire:navigate class="text-teal hover:underline">Settings → Payments</a>).
+                    A wallet balance itself stays read-only below — it only ever changes via a real top-up or a real SMS sent.
+                </p>
+                <div class="grid grid-cols-2 gap-4 items-end">
+                    <div>
+                        <x-input-label for="rate" value="Rate (KSh per message)" />
+                        <x-text-input id="rate" type="number" step="0.01" min="0" wire:model="rate" class="mt-1 block w-full" />
+                        <x-input-error :messages="$errors->get('rate')" class="mt-1" />
+                    </div>
+                    <label class="flex items-center gap-2 text-sm pb-2">
+                        <input type="checkbox" wire:model="topUpsEnabled" class="rounded border-brand-border">
+                        Top-ups enabled
+                    </label>
+                </div>
+                <x-primary-button wire:click="saveSettings">Save</x-primary-button>
+            </div>
 
             <div class="bg-white shadow-sm rounded-lg border border-brand-border overflow-hidden">
                 <div class="overflow-x-auto">

@@ -113,6 +113,24 @@
                 </div>
             @endif
 
+            @if (! $transaction->isFinished())
+                <div class="bg-white shadow-sm rounded-lg border border-brand-border p-5 space-y-3">
+                    <h3 class="text-sm font-semibold text-charcoal">Resolve this transaction</h3>
+                    <p class="text-xs text-brand-slate">
+                        This money settles directly into your own M-Pesa account — Kats never holds it, so you're the
+                        one who can close this out. "Successful" still requires the actual payment to already be
+                        recorded against this tenancy (via Record Payment) with a matching amount; this only links
+                        the two together. "Failed"/"Cancelled" lets the tenant try again, so only use those once
+                        you're sure the money never actually reached you.
+                    </p>
+                    <div class="flex flex-wrap items-center gap-3">
+                        <button wire:click="startResolve('successful')" class="text-sm font-medium text-white bg-navy rounded-md px-3 py-2 hover:bg-navy-dark">Mark successful</button>
+                        <button wire:click="startResolve('failed')" class="text-sm text-danger hover:underline">Mark failed</button>
+                        <button wire:click="startResolve('cancelled')" class="text-sm text-danger hover:underline">Mark cancelled</button>
+                    </div>
+                </div>
+            @endif
+
             @if ($transaction->statusQueries->isNotEmpty())
                 <div class="bg-white shadow-sm rounded-lg border border-brand-border overflow-hidden">
                     <div class="px-5 py-4 border-b border-brand-border">
@@ -126,6 +144,40 @@
                             </li>
                         @endforeach
                     </ul>
+                </div>
+            @endif
+
+            @if ($resolving)
+                <div class="fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50" wire:click.self="cancelResolve">
+                    <div class="bg-white rounded-lg shadow-lg max-w-md w-full p-6 space-y-4">
+                        <h3 class="font-semibold text-charcoal">
+                            @switch($resolveAction)
+                                @case('successful') Mark as successfully resolved @break
+                                @case('failed') Mark as failed @break
+                                @case('cancelled') Mark as cancelled @break
+                            @endswitch
+                        </h3>
+
+                        @if ($resolveAction === 'successful')
+                            <div>
+                                <x-input-label for="resolveReference" value="M-Pesa receipt number of the already-recorded payment" />
+                                <x-text-input id="resolveReference" type="text" wire:model="resolveReference" class="mt-1 block w-full" />
+                                <p class="text-xs text-brand-slate mt-1">Must match a confirmed payment already recorded for this tenancy (e.g. via Record Payment) with the same amount — this links to it, it never credits on its own.</p>
+                                <x-input-error :messages="$errors->get('resolveReference')" class="mt-1" />
+                            </div>
+                        @endif
+
+                        <div>
+                            <x-input-label for="resolveReason" value="Reason / evidence" />
+                            <textarea id="resolveReason" wire:model="resolveReason" rows="3" class="mt-1 block w-full rounded-md border-brand-border text-sm"></textarea>
+                            <x-input-error :messages="$errors->get('resolveReason')" class="mt-1" />
+                        </div>
+
+                        <div class="flex items-center gap-3">
+                            <x-primary-button wire:click="confirmResolve" wire:loading.attr="disabled" wire:target="confirmResolve">Confirm</x-primary-button>
+                            <button type="button" wire:click="cancelResolve" class="text-sm text-brand-slate hover:text-charcoal">Cancel</button>
+                        </div>
+                    </div>
                 </div>
             @endif
         </div>

@@ -7,6 +7,7 @@ use App\Models\AppNotification;
 use App\Models\Manager;
 use App\Models\MpesaTransaction;
 use App\Models\Payment;
+use App\Models\RentCharge;
 use App\Models\Tenancy;
 use App\Models\User;
 use App\Services\MpesaInvestigationService;
@@ -124,7 +125,7 @@ class LandlordMpesaInvestigationResponseTest extends TestCase
         app(MpesaInvestigationService::class)->recordLandlordReceivedPayment($transaction, $restrictedManager);
     }
 
-    public function test_landlord_confirming_received_notifies_admin_and_tenant_without_crediting_anything(): void
+    public function test_landlord_confirming_received_notifies_only_the_tenant_without_crediting_anything(): void
     {
         [$tenancy, $landlord, $transaction] = $this->tenancyWithStuckTransaction('deposit', 40000);
         $admin = User::role('admin')->firstOrFail();
@@ -140,14 +141,20 @@ class LandlordMpesaInvestigationResponseTest extends TestCase
         $this->assertEquals($landlord->id, $transaction->landlord_response_by);
         $this->assertNotNull($transaction->landlord_response_at);
 
-        // Never credited, never resolved — only admin's resolveAsSuccessful()
-        // (still admin-only, unchanged) may do that.
+        // Never credited, never resolved by this acknowledgement alone —
+        // only an explicit call to resolveAsSuccessful() (now reachable by
+        // this same landlord, via the page's separate resolve action) may
+        // do that.
         $this->assertEquals('pending', $transaction->status);
         $this->assertNull($transaction->deposit_payment_id);
         $this->assertNull($transaction->payment_id);
         $this->assertEquals($paymentCountBefore, Payment::count());
 
-        $this->assertTrue(
+        // Privacy/authority revision: admin is no longer told about this at
+        // all — resolving a direct-collection rent/deposit payment is the
+        // landlord's own call now, and admin has no operational need to see
+        // this tenant's identity.
+        $this->assertFalse(
             AppNotification::where('notifiable_type', $admin->getMorphClass())
                 ->where('notifiable_id', $admin->id)
                 ->where('event_type', 'landlord_confirmed_mpesa_payment_received')
@@ -166,7 +173,7 @@ class LandlordMpesaInvestigationResponseTest extends TestCase
         $this->assertStringNotContainsString('has been recorded', $tenantNotification->body);
     }
 
-    public function test_landlord_saying_not_received_only_notifies_admin_and_does_not_touch_the_transaction(): void
+    public function test_landlord_saying_not_received_notifies_nobody_and_does_not_touch_the_transaction(): void
     {
         [$tenancy, $landlord, $transaction] = $this->tenancyWithStuckTransaction('rent', 5000);
         $admin = User::role('admin')->firstOrFail();
@@ -179,7 +186,10 @@ class LandlordMpesaInvestigationResponseTest extends TestCase
         $this->assertEquals(MpesaTransaction::LANDLORD_RESPONSE_NOT_RECEIVED, $transaction->landlord_response);
         $this->assertEquals('pending', $transaction->status, 'Must not itself cancel, fail, or otherwise change the original transaction.');
 
-        $this->assertTrue(
+        // Privacy/authority revision: admin is no longer told about this —
+        // it's purely a note-to-self for the landlord, who is also the one
+        // who now resolves it (see assertCanResolve()).
+        $this->assertFalse(
             AppNotification::where('notifiable_type', $admin->getMorphClass())
                 ->where('notifiable_id', $admin->id)
                 ->where('event_type', 'landlord_denies_mpesa_payment_received')
@@ -199,7 +209,6 @@ class LandlordMpesaInvestigationResponseTest extends TestCase
     public function test_a_second_landlord_response_is_rejected_and_does_not_duplicate_notifications(): void
     {
         [, $landlord, $transaction] = $this->tenancyWithStuckTransaction();
-        $admin = User::role('admin')->firstOrFail();
 
         app(MpesaInvestigationService::class)->recordLandlordReceivedPayment($transaction, $landlord);
 
@@ -213,18 +222,17 @@ class LandlordMpesaInvestigationResponseTest extends TestCase
                 $transaction->fresh()->landlord_response,
                 'The first response must stand — a second attempt must never overwrite it.'
             );
-            // 2, not 1: NotificationService::notify() creates one
-            // AppNotification row per channel, and the admin notification
-            // is sent on both 'in_app' and 'email' — both rows come from
-            // the single successful first call. A rejected second attempt
-            // must add none beyond that.
+            // The tenant notification ('mpesa_landlord_confirmed_receipt')
+            // is the only one this acknowledgement sends (admin is no
+            // longer notified at all — see notifyLandlordResponse()) — must
+            // still be exactly 1, not duplicated by the rejected second call.
             $this->assertEquals(
-                2,
-                AppNotification::where('notifiable_type', $admin->getMorphClass())
-                    ->where('notifiable_id', $admin->id)
-                    ->whereIn('event_type', ['landlord_confirmed_mpesa_payment_received', 'landlord_denies_mpesa_payment_received'])
+                1,
+                AppNotification::where('notifiable_type', $transaction->tenancy->tenant->getMorphClass())
+                    ->where('notifiable_id', $transaction->tenancy->tenant->id)
+                    ->where('event_type', 'mpesa_landlord_confirmed_receipt')
                     ->count(),
-                'A rejected second attempt must not notify admin again.'
+                'A rejected second attempt must not notify the tenant again.'
             );
         }
     }
@@ -244,7 +252,7 @@ class LandlordMpesaInvestigationResponseTest extends TestCase
      * from retrying until admin actually resolves the original transaction
      * — the landlord's response alone never lifts the Finding 4 retry block.
      */
-    public function test_tenant_remains_blocked_until_admin_resolves_after_landlord_says_not_received(): void
+    public function test_tenant_remains_blocked_until_landlord_resolves_after_landlord_says_not_received(): void
     {
         config([
             'services.mpesa.consumer_key' => 'test-key',
@@ -264,7 +272,6 @@ class LandlordMpesaInvestigationResponseTest extends TestCase
         ]);
 
         [$tenancy, $landlord, $transaction] = $this->tenancyWithStuckTransaction('deposit', 5000);
-        $admin = User::role('admin')->firstOrFail();
 
         app(MpesaInvestigationService::class)->recordLandlordDidNotReceivePayment($transaction, $landlord);
 
@@ -279,9 +286,9 @@ class LandlordMpesaInvestigationResponseTest extends TestCase
             ->call('pay')
             ->assertHasErrors('phone');
 
-        // Only once admin actually resolves it does the tenant get told —
-        // and only then is the retry block lifted.
-        app(MpesaInvestigationService::class)->resolveAsFailed($transaction, $admin, 'Tenant confirmed the PIN prompt was declined.');
+        // Only once the landlord actually resolves it does the tenant get
+        // told — and only then is the retry block lifted.
+        app(MpesaInvestigationService::class)->resolveAsFailed($transaction, $landlord, 'Tenant confirmed the PIN prompt was declined.');
 
         Livewire::actingAs($tenantUser)
             ->test(\App\Livewire\Tenant\PayDeposit::class)
@@ -336,5 +343,100 @@ class LandlordMpesaInvestigationResponseTest extends TestCase
 
         $this->assertEquals(MpesaTransaction::LANDLORD_RESPONSE_RECEIVED, $transaction->fresh()->landlord_response);
         $this->assertEquals('pending', $transaction->fresh()->status);
+    }
+
+    /**
+     * The landlord's own direct-resolve dialog — moved here from
+     * AdminMpesaInvestigationTest now that rent/deposit resolution authority
+     * belongs to the landlord, not admin. Mirrors Admin\Payments\Index's own
+     * validation exactly.
+     */
+    public function test_landlord_resolve_dialog_requires_a_reason(): void
+    {
+        [, $landlord, $transaction] = $this->tenancyWithStuckTransaction('rent', 4000);
+
+        Livewire::actingAs($landlord)
+            ->test(MpesaInvestigation::class, ['transaction' => $transaction])
+            ->call('startResolve', 'failed')
+            ->set('resolveReason', '')
+            ->call('confirmResolve')
+            ->assertHasErrors('resolveReason');
+
+        $this->assertEquals('pending', $transaction->fresh()->status);
+    }
+
+    public function test_landlord_resolve_as_successful_requires_a_reference_and_rejects_an_unmatched_one(): void
+    {
+        [, $landlord, $transaction] = $this->tenancyWithStuckTransaction('rent', 4000);
+
+        Livewire::actingAs($landlord)
+            ->test(MpesaInvestigation::class, ['transaction' => $transaction])
+            ->call('startResolve', 'successful')
+            ->set('resolveReason', 'Found on my statement.')
+            ->set('resolveReference', '')
+            ->call('confirmResolve')
+            ->assertHasErrors('resolveReference');
+
+        Livewire::actingAs($landlord)
+            ->test(MpesaInvestigation::class, ['transaction' => $transaction])
+            ->call('startResolve', 'successful')
+            ->set('resolveReason', 'Found on my statement.')
+            ->set('resolveReference', 'NOT-RECORDED-ANYWHERE')
+            ->call('confirmResolve')
+            ->assertHasErrors('resolveReason');
+
+        $this->assertEquals('pending', $transaction->fresh()->status);
+    }
+
+    public function test_landlord_resolve_as_successful_succeeds_once_a_matching_confirmed_payment_exists(): void
+    {
+        [$tenancy, $landlord, $transaction] = $this->tenancyWithStuckTransaction('rent', 4000);
+
+        $charge = RentCharge::create([
+            'tenancy_id' => $tenancy->id,
+            'period_year' => now()->year, 'period_month' => now()->month,
+            'due_date' => now(), 'amount_expected' => 4000, 'amount_paid' => 0, 'status' => 'unpaid',
+        ]);
+        Payment::create([
+            'tenancy_id' => $tenancy->id, 'rent_charge_id' => $charge->id,
+            'amount' => 4000, 'payment_date' => now()->format('Y-m-d'), 'method' => 'cash',
+            'reference_number' => 'MATCHED-REF-1', 'recorded_by' => $landlord->id, 'status' => 'confirmed',
+        ]);
+
+        Livewire::actingAs($landlord)
+            ->test(MpesaInvestigation::class, ['transaction' => $transaction])
+            ->call('startResolve', 'successful')
+            ->set('resolveReason', 'Found on my statement.')
+            ->set('resolveReference', 'MATCHED-REF-1')
+            ->call('confirmResolve')
+            ->assertHasNoErrors();
+
+        $this->assertEquals('success', $transaction->fresh()->status);
+    }
+
+    public function test_landlord_can_mark_a_stuck_transaction_failed_via_the_dialog(): void
+    {
+        [, $landlord, $transaction] = $this->tenancyWithStuckTransaction('deposit', 4000);
+
+        Livewire::actingAs($landlord)
+            ->test(MpesaInvestigation::class, ['transaction' => $transaction])
+            ->call('startResolve', 'failed')
+            ->set('resolveReason', 'Tenant confirmed by phone they declined the PIN prompt.')
+            ->call('confirmResolve')
+            ->assertHasNoErrors();
+
+        $this->assertEquals('failed', $transaction->fresh()->status);
+        $this->assertEquals($landlord->id, $transaction->fresh()->investigated_by);
+    }
+
+    /** Same ownership scoping as the acknowledgement actions — a manager without access to this property must not be able to resolve it either. */
+    public function test_a_manager_without_access_to_this_property_cannot_resolve_via_the_dialog(): void
+    {
+        [$tenancy, $landlord, $transaction] = $this->tenancyWithStuckTransaction('rent', 4000);
+        $restrictedManager = $this->restrictedManagerFor($landlord, $tenancy->house->block->property_id);
+
+        Livewire::actingAs($restrictedManager)
+            ->test(MpesaInvestigation::class, ['transaction' => $transaction])
+            ->assertForbidden();
     }
 }

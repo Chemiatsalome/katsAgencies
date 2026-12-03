@@ -9,8 +9,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 /**
  * The single source of truth for a landlord's prepaid SMS wallet — a
  * balance is never stored, only ever derived by summing this table (credit
- * rows from a confirmed top-up, debit rows from an SMS actually sent), the
- * same convention DisbursementService::owed() uses for payout balances.
+ * rows from a confirmed top-up, debit rows from an SMS actually sent).
  */
 #[Fillable(['landlord_id', 'type', 'amount', 'mpesa_transaction_id', 'app_notification_id', 'description'])]
 class SmsWalletEntry extends Model

@@ -130,6 +130,12 @@ class MpesaCallbackController extends Controller
             return;
         }
 
+        if ($transaction->purpose === 'subscription_payment') {
+            app(\App\Services\SubscriptionPaymentService::class)->notifyStkPaymentFailure($transaction, $resultCode === 1032, $resultDesc);
+
+            return;
+        }
+
         $tenancy = $transaction->tenancy()->with('tenant')->first();
 
         if (! $tenancy || ! $tenancy->tenant) {
@@ -230,6 +236,12 @@ class MpesaCallbackController extends Controller
             return;
         }
 
+        if ($transaction->purpose === 'subscription_payment') {
+            app(\App\Services\SubscriptionPaymentService::class)->confirmStkPayment($transaction, $amount, $receiptNumber, $transactionDate);
+
+            return;
+        }
+
         $tenancy = $transaction->tenancy()->with('tenant', 'house.block.property')->first();
         $notifications = app(NotificationService::class);
 
@@ -298,14 +310,22 @@ class MpesaCallbackController extends Controller
             'payment_id' => $payments->first()?->id,
         ]);
 
-        $periodsCovered = $payments->count();
-        $periodNote = $periodsCovered > 1 ? " (covering {$periodsCovered} rent periods)" : '';
+        // Template B/C (Communication corrections, section 6) — the last
+        // payment row covers the most recent period this settlement
+        // reached; $amount is the real total this M-Pesa transaction paid,
+        // not just that one row's own share of a multi-period allocation.
+        $lastPaymentWithCharge = $payments->last(fn ($p) => $p->rentCharge !== null) ?? $payments->last();
+        $confirmation = $lastPaymentWithCharge?->rentCharge
+            ? app(\App\Services\RentCommunicationService::class)->paymentConfirmed(
+                $tenancy, $amount, $receiptNumber, $transactionDate, $lastPaymentWithCharge->rentCharge
+            )
+            : null;
 
         $notifications->notify(
             $tenancy->tenant,
             'payment_confirmed',
-            'Payment Received',
-            'Your M-Pesa payment of KSh '.number_format($amount, 2)." ({$receiptNumber}) has been received{$periodNote}.",
+            $confirmation['subject'] ?? 'Payment Received',
+            $confirmation['body'] ?? ('Your M-Pesa payment of KSh '.number_format($amount, 2)." ({$receiptNumber}) has been received."),
             ['in_app'],
             $tenancy,
         );

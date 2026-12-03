@@ -15,8 +15,7 @@ use InvalidArgumentException;
  * A landlord's prepaid balance for SMS rent reminders — opt-in, since every
  * SMS costs Kats real money via Africa's Talking. Balance is never a stored
  * column, only ever derived by summing sms_wallet_entries (credit rows from
- * a confirmed top-up, debit rows from an SMS actually sent), the same
- * convention DisbursementService::owed() uses for payout balances.
+ * a confirmed top-up, debit rows from an SMS actually sent).
  */
 class SmsWalletService
 {
@@ -25,6 +24,22 @@ class SmsWalletService
     public function rate(): float
     {
         return (float) Setting::get('sms_rate_per_message', '1.00');
+    }
+
+    public function setRate(float $rate): void
+    {
+        Setting::set('sms_rate_per_message', (string) $rate);
+    }
+
+    /** Independent product-level toggle (centralized payment architecture, item 8) — separate from, and checked in addition to, PaymentGatewayService's own shared gateway toggle. Disabling this blocks new top-up purchases only; an already-topped-up balance keeps spending normally. */
+    public function topUpsEnabled(): bool
+    {
+        return Setting::get('sms_topups_enabled', '1') === '1';
+    }
+
+    public function setTopUpsEnabled(bool $enabled): void
+    {
+        Setting::set('sms_topups_enabled', $enabled ? '1' : '0');
     }
 
     public function balance(int $landlordId): float
@@ -40,6 +55,10 @@ class SmsWalletService
      */
     public function initiateTopUp(int $landlordId, int $initiatedBy, string $phone, float $amount): array
     {
+        if (! $this->topUpsEnabled()) {
+            throw new InvalidArgumentException('SMS wallet top-ups are temporarily unavailable — please try again later.');
+        }
+
         if ($amount < self::MINIMUM_TOPUP) {
             throw new InvalidArgumentException('Minimum top-up is KSh '.number_format(self::MINIMUM_TOPUP, 2).'.');
         }
@@ -47,7 +66,8 @@ class SmsWalletService
         // Always Kats' own platform shortcode — a landlord paying for SMS
         // credit is paying Kats, never themselves, regardless of how they
         // collect rent (see PaymentGatewayService::initiatePlatformStkPush()).
-        $response = app(PaymentGatewayService::class)->initiatePlatformStkPush(
+        $gateway = app(PaymentGatewayService::class);
+        $response = $gateway->initiatePlatformStkPush(
             $phone, $amount, 'SMSWALLET', 'SMS Credit'
         );
 
@@ -61,6 +81,7 @@ class SmsWalletService
             'merchant_request_id' => $response['MerchantRequestID'] ?? null,
             'checkout_request_id' => $response['CheckoutRequestID'] ?? null,
             'status' => 'pending',
+            'environment' => $gateway->currentEnvironment(),
         ]);
 
         return $response;

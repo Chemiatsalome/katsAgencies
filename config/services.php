@@ -54,10 +54,6 @@ return [
         'consumer_secret' => env('MPESA_CONSUMER_SECRET'),
         'shortcode' => env('MPESA_SHORTCODE'),
         'passkey' => env('MPESA_PASSKEY'),
-        // Must be a publicly reachable HTTPS URL Safaricom can call back — localhost will
-        // never receive it. Use a tunnel (e.g. ngrok) in local dev. Give the base path only
-        // (e.g. https://domain.com/mpesa/callback) — the secret below is appended automatically.
-        'callback_url' => env('MPESA_CALLBACK_URL'),
         // A long random string known only to this app, appended to the callback URL as a path
         // segment so the webhook can't be guessed or replayed by anyone who hasn't seen it.
         // Daraja callbacks carry no signature of their own, so this is the only thing standing

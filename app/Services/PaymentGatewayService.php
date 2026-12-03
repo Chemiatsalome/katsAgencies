@@ -9,6 +9,7 @@ use App\Models\User;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Route;
 use RuntimeException;
 
 /**
@@ -23,17 +24,20 @@ use RuntimeException;
  *   it (or a tenant reports it for confirmation) — no M-Pesa destination
  *   at all, by design.
  *
- * "platform" (Kats' own paybill, holding rent for later disbursement — see
- * DisbursementService) is a DISCONTINUED business model, kept here only as
- * a legacy value a landlord's stored `collection_method` can still contain
- * from before this change. It is no longer selectable (see
+ * "platform" (Kats' own paybill, holding rent for later payout to the
+ * landlord) is a DISCONTINUED business model, kept here only as a legacy
+ * value a landlord's stored `collection_method` can still contain from
+ * before this change. It is no longer selectable (see
  * Settings\Index::saveCollectionMethod()) and no longer yields a working
  * M-Pesa destination (see collectionModeFor() below) — Kats no longer
  * collects, holds or disburses rent on any landlord's behalf. Historical
- * 'platform'-mode Payment/MpesaTransaction rows and any still-undisbursed
- * balance are preserved and remain visible/resolvable through
- * DisbursementService and the admin Disbursements screen; only the ability
- * to collect *new* rent this way is removed.
+ * 'platform'-mode Payment/MpesaTransaction rows are preserved (never
+ * rewritten or deleted) but the payout-tracking feature that used to sit on
+ * top of them (the admin Disbursements screen, the landlord My Payouts
+ * page, DisbursementService) has been removed entirely — nothing shipped to
+ * a real landlord, so there was no live balance to migrate. Any genuine
+ * pre-existing obligation needs an authorized admin's direct resolution,
+ * not a self-service page.
  *
  * The Consumer Key/Secret identifying the calling Daraja *app* are always
  * Kats' own shared ones — only the receiving shortcode (and its passkey,
@@ -56,6 +60,56 @@ class PaymentGatewayService
             && (bool) $this->platformEncryptedSetting('consumer_secret')
             && (bool) $this->platformSetting('shortcode')
             && (bool) $this->platformEncryptedSetting('passkey');
+    }
+
+    /**
+     * Master kill switch for the ONE shared platform gateway (centralized
+     * payment architecture, item 8) — independent of, and checked before,
+     * any per-product toggle (SmsWalletService's/SubscriptionPaymentService's
+     * own enabled checks). Disabling this blocks every NEW STK initiation
+     * across every product, but must never block reconciliation of an
+     * already-initiated legitimate callback — see queryStkStatus() and
+     * MpesaCallbackController::processResult(), neither of which checks this.
+     * Defaults true so a fresh install (or a pre-existing one, via the
+     * centralization migration) keeps working exactly as before.
+     */
+    public function platformEnabled(): bool
+    {
+        return Setting::get('mpesa_gateway_enabled', '1') === '1';
+    }
+
+    public function setPlatformEnabled(bool $enabled): void
+    {
+        Setting::set('mpesa_gateway_enabled', $enabled ? '1' : '0');
+    }
+
+    /** Whether Kats' one shared shortcode is a Paybill (has an account number) or a Till (doesn't) — governs how manual-payment instructions are worded for every product that offers a manual fallback (currently only subscriptions; see SubscriptionPaymentService::paymentInstructionsFor()). */
+    public function shortcodeType(): string
+    {
+        return (string) Setting::get('mpesa_shortcode_type', 'paybill');
+    }
+
+    public function platformShortcode(): ?string
+    {
+        return $this->platformSetting('shortcode') ?: null;
+    }
+
+    /**
+     * Whether a MANUAL "pay into this shortcode yourself" instruction can
+     * be shown at all — deliberately a lighter bar than isPlatformConfigured()
+     * (which also requires the Daraja consumer key/secret/passkey, none of
+     * which a landlord paying manually ever needs; those exist only so
+     * THIS APP can call Safaricom's API for STK push/OAuth). An admin who
+     * has only entered the shortcode so far (API credentials not yet
+     * obtained) can still correctly offer manual payment — see
+     * SubscriptionPaymentService::paybillConfigured()/paymentInstructionsFor(),
+     * which this backs. stkPushConfigured() deliberately keeps requiring
+     * the full isPlatformConfigured() — a push genuinely cannot be
+     * initiated without the API credentials.
+     */
+    public function manualPaymentAvailable(): bool
+    {
+        return $this->platformEnabled() && (bool) $this->platformSetting('shortcode');
     }
 
     /**
@@ -140,6 +194,27 @@ class PaymentGatewayService
         return Setting::get("mpesa_{$key}", config("services.mpesa.{$key}"));
     }
 
+    /**
+     * 'sandbox' or 'production' — one single global toggle (see baseUrl())
+     * that applies uniformly to every M-Pesa interaction regardless of
+     * collection mode or purpose, never per-landlord or per-transaction.
+     * Snapshotted onto MpesaTransaction::environment at creation time so a
+     * row created while testing in sandbox is permanently distinguishable
+     * from a real production payment, even after the admin later flips
+     * this setting to 'production' — financial totals must never count a
+     * sandbox-era test transaction as real income.
+     */
+    public function currentEnvironment(): string
+    {
+        return (string) $this->platformSetting('env');
+    }
+
+    /** Whether the gateway is genuinely live right now — the one place reported company financial totals should start excluding sandbox-era data (see PropertyFinanceService/SubscriptionPaymentService). Never true during this app's current pre-launch testing. */
+    public function isProduction(): bool
+    {
+        return $this->currentEnvironment() === 'production';
+    }
+
     private function platformEncryptedSetting(string $key): mixed
     {
         return Setting::getEncrypted("mpesa_{$key}", config("services.mpesa.{$key}"));
@@ -211,24 +286,120 @@ class PaymentGatewayService
     }
 
     /**
-     * The secret callback token (see MpesaCallbackController) is appended
-     * here, automatically, rather than asking every admin to remember to
-     * include it in MPESA_CALLBACK_URL by hand. The Payments settings page
-     * shows the composed URL purely as a reference (what Safaricom will
-     * actually be sent) — if an admin pastes that reference back into the
-     * base Callback URL field by mistake, the secret would otherwise get
-     * appended twice, producing a URL with no matching route
-     * (/mpesa/callback/{secret}/{secret} — a real incident, see
-     * project_sms_wallet_and_at_sandbox memory). Stripped defensively here
-     * so a bad save degrades to "still points at the right endpoint"
-     * rather than silently breaking every callback.
+     * The public domain Safaricom's callback is sent to — never hand-built
+     * by an admin (see callbackUrl()'s docblock for the incident this
+     * replaced). Production uses the app's own trusted APP_URL; an admin
+     * may override with a domain-only value (e.g. an ngrok host) for local/
+     * sandbox testing, via Admin › Settings › Payments' Advanced section.
+     * Deliberately never derived from the inbound request's Host header —
+     * that's attacker-controlled and must never influence a URL this app
+     * then saves/relies on.
+     */
+    public function callbackDomain(): string
+    {
+        $override = trim((string) Setting::get('mpesa_callback_domain', ''));
+
+        return $override !== '' ? rtrim($override, '/') : rtrim((string) config('app.url'), '/');
+    }
+
+    /**
+     * Validates a domain-only override BEFORE it's saved (item 1b/3) — the
+     * UI must never report "saved" for a value that would actually break
+     * callbacks. Returns an error message, or null when the value is safe
+     * to save. Deliberately strict: scheme must be https, no path/query/
+     * fragment (a path is exactly how the secret got pasted in twice in the
+     * real incident this closes), and no localhost host when the gateway is
+     * set to production.
+     */
+    public function validateCallbackDomainOverride(?string $domain): ?string
+    {
+        $domain = trim((string) $domain);
+
+        if ($domain === '') {
+            return null; // blank is valid — falls back to config('app.url').
+        }
+
+        $parts = parse_url($domain);
+
+        if ($parts === false || empty($parts['scheme']) || empty($parts['host'])) {
+            return 'Enter a domain only, e.g. https://abcd1234.ngrok-free.app — not a full callback path.';
+        }
+
+        if ($parts['scheme'] !== 'https') {
+            return 'The callback domain must use https:// — Safaricom will not call an http:// URL.';
+        }
+
+        if (! empty($parts['path']) && $parts['path'] !== '/') {
+            return 'Enter the domain only (no path) — the callback path and secret are generated automatically, never pasted in.';
+        }
+
+        if (! empty($parts['query']) || ! empty($parts['fragment'])) {
+            return 'Enter the domain only — no query string or fragment.';
+        }
+
+        $secret = $this->platformEncryptedSetting('callback_secret');
+        if ($secret && str_contains($domain, (string) $secret)) {
+            return 'This domain appears to contain the callback secret — enter the domain only; the secret is appended automatically.';
+        }
+
+        $host = strtolower($parts['host']);
+        $isLocalhost = $host === 'localhost' || $host === '127.0.0.1' || $host === '::1' || str_ends_with($host, '.local');
+
+        if ($isLocalhost && $this->platformSetting('env') === 'production') {
+            return 'A localhost domain cannot receive production callbacks — use a public domain, or switch the environment to sandbox.';
+        }
+
+        return null;
+    }
+
+    /**
+     * Structural validity only — a route that actually resolves, an https
+     * scheme, and (in production) a non-localhost domain. This is NOT proof
+     * the URL is reachable from the internet (see readinessState()'s
+     * docblock on why this app never fabricates that evidence); it is the
+     * same check validateCallbackDomainOverride() applies at save time,
+     * re-run here so a readiness check reflects the config actually in use
+     * right now (including the production config('app.url') fallback,
+     * which was never validated at save time because it isn't admin input).
+     */
+    public function callbackConfigValid(): bool
+    {
+        if (! Route::has('mpesa.callback')) {
+            return false;
+        }
+
+        if (! $this->platformEncryptedSetting('callback_secret')) {
+            return false;
+        }
+
+        $domain = $this->callbackDomain();
+        $parts = parse_url($domain);
+
+        if (empty($parts['scheme']) || empty($parts['host']) || $parts['scheme'] !== 'https') {
+            return false;
+        }
+
+        $host = strtolower($parts['host']);
+        $isLocalhost = $host === 'localhost' || $host === '127.0.0.1' || $host === '::1';
+
+        return ! ($isLocalhost && $this->platformSetting('env') === 'production');
+    }
+
+    /**
+     * Auto-generated from the actual registered route (never a hand-built
+     * string — see MpesaCallbackController's 'mpesa.callback' route) plus
+     * the trusted domain above plus the callback secret. An admin can no
+     * longer paste a URL (with or without the secret already in it) into
+     * this — there is nothing left to paste it into — which is what closes
+     * off the real incident this replaced: an admin pasting the secret into
+     * the callback-URL field, this app appending it a second time, and
+     * Safaricom's callback 404ing on a URL nobody noticed was broken
+     * because the settings page still said "saved successfully."
      */
     private function callbackUrl(): string
     {
-        $base = $this->platformSetting('callback_url');
-
-        if (! $base) {
-            throw new RuntimeException('The M-Pesa callback URL is not configured — Safaricom needs a public HTTPS URL to send the payment result to. Set it under Admin › Settings › Payments.');
+        if (! Route::has('mpesa.callback')) {
+            throw new RuntimeException('The M-Pesa callback route is not registered — this is a deployment problem, not a settings one.');
         }
 
         $secret = $this->platformEncryptedSetting('callback_secret');
@@ -237,13 +408,100 @@ class PaymentGatewayService
             throw new RuntimeException('The M-Pesa callback secret is not configured — the callback endpoint cannot be secured without it. Set it under Admin › Settings › Payments.');
         }
 
-        $base = rtrim((string) $base, '/');
+        $path = route('mpesa.callback', ['token' => $secret], false);
 
-        if (str_ends_with($base, '/'.$secret)) {
-            $base = substr($base, 0, -strlen('/'.$secret));
+        return $this->callbackDomain().$path;
+    }
+
+    /**
+     * Evidence-based readiness, for the admin Payments panel (item 6) — only
+     * ever a state this service actually has proof of, never an optimistic
+     * guess. 'operational' specifically requires a real successfully-
+     * processed platform-purpose callback (sms_topup or subscription_
+     * payment) received AFTER the credentials currently in use were last
+     * saved — an OAuth token alone (what the old testPlatformConnection()
+     * implied) is not evidence the whole pipeline (route, domain, Safaricom
+     * routing it back) actually works end to end.
+     *
+     * @return array{state: string, label: string}
+     */
+    public function readinessState(): array
+    {
+        if (! $this->platformEnabled()) {
+            return ['state' => 'disabled', 'label' => 'Disabled'];
         }
 
-        return $base.'/'.$secret;
+        if (! $this->isPlatformConfigured()) {
+            return ['state' => 'not_configured', 'label' => 'Not configured'];
+        }
+
+        if (! $this->callbackConfigValid()) {
+            return ['state' => 'callback_invalid', 'label' => 'Callback configuration invalid'];
+        }
+
+        $lastTest = $this->lastConnectionTest();
+        if ($lastTest && $lastTest['status'] === 'failed') {
+            return ['state' => 'auth_failed', 'label' => 'Authentication failed'];
+        }
+
+        $credentialsSince = Setting::get('mpesa_credentials_updated_at');
+        $hasRealSuccess = MpesaTransaction::query()
+            ->whereIn('purpose', ['sms_topup', 'subscription_payment'])
+            ->where('status', 'success')
+            ->when($credentialsSince, fn ($q) => $q->where('created_at', '>=', $credentialsSince))
+            ->exists();
+
+        if ($hasRealSuccess) {
+            return ['state' => 'operational', 'label' => 'Operational — verified by a real completed payment'];
+        }
+
+        return $this->platformSetting('env') === 'production'
+            ? ['state' => 'production_configured', 'label' => 'Production configured — not yet evidenced by a real payment']
+            : ['state' => 'ready_sandbox', 'label' => 'Ready for sandbox testing'];
+    }
+
+    /**
+     * For the admin Payments panel — the exact URL Safaricom will be sent,
+     * with the secret segment masked by default (item 1c/12: never shown
+     * in full until an authorized admin explicitly reveals it). Never
+     * throws — the panel needs to render even when nothing is configured
+     * yet.
+     */
+    public function maskedCallbackUrlPreview(bool $reveal = false): string
+    {
+        $secret = $this->platformEncryptedSetting('callback_secret');
+
+        if (! $secret) {
+            return $this->callbackDomain().'/mpesa/callback/{secret not yet generated}';
+        }
+
+        if (! Route::has('mpesa.callback')) {
+            return 'Callback route not registered — deployment problem.';
+        }
+
+        $path = route('mpesa.callback', ['token' => $secret], false);
+
+        if ($reveal) {
+            return $this->callbackDomain().$path;
+        }
+
+        $masked = substr($secret, 0, 4).str_repeat('•', max(0, strlen($secret) - 4));
+
+        return $this->callbackDomain().str_replace((string) $secret, $masked, $path);
+    }
+
+    /** @return array{status: string, at: string}|null */
+    public function lastConnectionTest(): ?array
+    {
+        $status = Setting::get('mpesa_last_test_status');
+
+        return $status ? ['status' => $status, 'at' => (string) Setting::get('mpesa_last_test_at')] : null;
+    }
+
+    private function recordConnectionTest(bool $success): void
+    {
+        Setting::set('mpesa_last_test_status', $success ? 'success' : 'failed');
+        Setting::set('mpesa_last_test_at', now()->toDateTimeString());
     }
 
     private function accessToken(): string
@@ -281,7 +539,20 @@ class PaymentGatewayService
      *
      * @throws RuntimeException when nothing is configured yet, or Safaricom rejects the credentials.
      */
-    public function testPlatformConnection(): void
+    /**
+     * "Save & Verify" (item 5) — deliberately returns a breakdown rather
+     * than a single pass/fail, so the admin panel can tell "Daraja accepted
+     * these credentials" apart from "but the callback is still broken"
+     * instead of collapsing both into one opaque success/failure. Only
+     * throws when Daraja itself rejects the credentials outright; a
+     * callback problem is reported in the return value, not an exception,
+     * since the credentials themselves were fine.
+     *
+     * @return array{auth_ok: bool, callback_ok: bool, message: string}
+     *
+     * @throws RuntimeException when nothing is configured yet, or Safaricom rejects the credentials.
+     */
+    public function testPlatformConnection(): array
     {
         $key = (string) $this->platformSetting('consumer_key');
         $secret = (string) $this->platformEncryptedSetting('consumer_secret');
@@ -296,16 +567,37 @@ class PaymentGatewayService
             ->get($this->baseUrl().'/oauth/v1/generate', ['grant_type' => 'client_credentials']);
 
         if (! $response->successful()) {
+            $this->recordConnectionTest(false);
+
             throw new RuntimeException($response->json('errorMessage') ?? 'Safaricom rejected these credentials.');
         }
+
+        $this->recordConnectionTest(true);
+
+        // Proves Daraja accepted the Consumer Key/Secret — nothing more.
+        // Deliberately does NOT claim the callback domain is reachable from
+        // the internet (this app has no way to verify that without either
+        // simulating a fake financial callback or initiating a real
+        // payment, both explicitly ruled out) and does NOT claim the gateway
+        // is "operational" — see readinessState(), which only claims that
+        // once a real payment has actually completed.
+        $callbackOk = $this->callbackConfigValid();
+
+        return [
+            'auth_ok' => true,
+            'callback_ok' => $callbackOk,
+            'message' => $callbackOk
+                ? 'Connected — Safaricom accepted these credentials, and the callback configuration is structurally valid.'
+                : 'Connected — Safaricom accepted these credentials, but the callback configuration is invalid (see Advanced Settings). Payments would still fail until that is fixed.',
+        ];
     }
 
     /**
-     * @param  int  $landlordId  Whose rent this is — decides which shortcode actually receives it.
+     * @param  int  $landlordId  Whose rent/deposit this is — decides which shortcode actually receives it.
      * @param  string  $phone  MSISDN to prompt, any common Kenyan format.
      * @return array{MerchantRequestID:string,CheckoutRequestID:string,ResponseCode:string,ResponseDescription:string,CustomerMessage:string}
      *
-     * @throws RuntimeException when neither the landlord's own shortcode nor Kats' platform one is configured.
+     * @throws RuntimeException when the landlord's own direct collection isn't correctly configured and authorized. Never falls back to Kats' own platform shortcode — see this method's own guard below.
      */
     public function initiateStkPush(int $landlordId, string $phone, float $amount, string $accountReference, string $description): array
     {
@@ -317,20 +609,27 @@ class PaymentGatewayService
             throw new RuntimeException("Online payment is unavailable right now because your landlord's account is suspended. Please contact your landlord directly about paying rent.");
         }
 
-        $direct = $this->isDirectlyConfigured($landlordId);
-
-        if (! $direct && ! $this->isPlatformConfigured()) {
-            $this->alertAdminsOfMisconfiguration();
-
-            throw new RuntimeException('M-Pesa is not configured yet. Please try again later or pay another way.');
+        // Pre-Paystack audit finding H-5.3-1: this used to run its own
+        // standalone isDirectlyConfigured() credential check and, when that
+        // failed, silently fell back to Kats' own platform shortcode — the
+        // exact thing this class's docblock says the discontinued
+        // 'platform' collection model must never do again. That fallback
+        // was only ever unreachable in practice because both real callers
+        // (PayRent::pay(), PayDeposit::pay()) happened to check
+        // collectionModeFor() themselves first; this method enforces the
+        // SAME routing decision independently now, so the guard holds even
+        // if called directly. collectionModeFor() is the single source of
+        // truth (method genuinely chosen as 'direct', credentials present,
+        // not previously marked broken) — a landlord on manual tracking, a
+        // legacy discontinued 'platform' value, or a direct setup that's
+        // missing/invalid all fail exactly the same way: a clear rejection,
+        // never a route to the wrong (or any Kats-owned) destination.
+        if ($this->collectionModeFor($landlordId) !== 'direct') {
+            throw new RuntimeException('Online payment is not available for this property right now. Please use "Already paid another way", or contact your landlord.');
         }
 
-        $shortcode = $direct
-            ? (string) LandlordSetting::get($landlordId, 'payout_shortcode')
-            : (string) $this->platformSetting('shortcode');
-        $passkey = $direct
-            ? (string) LandlordSetting::getEncrypted($landlordId, 'mpesa_passkey')
-            : (string) $this->platformEncryptedSetting('passkey');
+        $shortcode = (string) LandlordSetting::get($landlordId, 'payout_shortcode');
+        $passkey = (string) LandlordSetting::getEncrypted($landlordId, 'mpesa_passkey');
 
         try {
             return $this->performStkPush($shortcode, $passkey, $phone, $amount, $accountReference, $description);
@@ -338,12 +637,8 @@ class PaymentGatewayService
             // Safaricom rejecting the request itself (not a later callback
             // outcome — see the docblock on directCollectionStatus()) is the
             // one honest signal this system has that a landlord's own
-            // shortcode/passkey don't actually work. Only meaningful for
-            // 'direct' — a platform-side failure means Kats' own credentials
-            // are broken, which is a platform problem, not this landlord's.
-            if ($direct) {
-                $this->markDirectCollectionError($landlordId);
-            }
+            // shortcode/passkey don't actually work.
+            $this->markDirectCollectionError($landlordId);
 
             throw $e;
         }
@@ -362,6 +657,10 @@ class PaymentGatewayService
      */
     public function initiatePlatformStkPush(string $phone, float $amount, string $accountReference, string $description): array
     {
+        if (! $this->platformEnabled()) {
+            throw new RuntimeException('Online payment is temporarily disabled. Please try again later.');
+        }
+
         if (! $this->isPlatformConfigured()) {
             $this->alertAdminsOfMisconfiguration();
 
@@ -379,10 +678,32 @@ class PaymentGatewayService
     }
 
     /**
+     * For a Kats subscription-fee payment — a thin, semantic-only wrapper
+     * around initiatePlatformStkPush() (centralized payment architecture,
+     * item 1/3: subscriptions no longer have their own Paybill/passkey —
+     * see SubscriptionPaymentService's own docblock for what was removed
+     * and why). Kept as its own method, rather than calling
+     * initiatePlatformStkPush() directly from SubscriptionPaymentService,
+     * purely so a call site reads as what it's paying for; the mechanics
+     * and destination shortcode are now identical to SMS top-ups.
+     * Product-level toggles (subscription_payments_enabled/
+     * subscription_advance_payments_enabled) are checked by the caller
+     * (SubscriptionPaymentService), not here — this method only enforces
+     * the shared gateway-level toggle/config, same as every other product.
+     *
+     * @return array{MerchantRequestID:string,CheckoutRequestID:string,ResponseCode:string,ResponseDescription:string,CustomerMessage:string}
+     */
+    public function initiateSubscriptionStkPush(string $phone, float $amount, string $accountReference, string $description): array
+    {
+        return $this->initiatePlatformStkPush($phone, $amount, $accountReference, $description);
+    }
+
+    /**
      * The actual STK-push HTTP mechanics, shared by initiateStkPush()
-     * (landlord-or-platform shortcode) and initiatePlatformStkPush()
-     * (always platform) — whoever decided the destination shortcode/passkey
-     * is the only difference between those two callers.
+     * (landlord-or-platform shortcode), initiatePlatformStkPush() (always
+     * platform) and initiateSubscriptionStkPush() (always the subscription
+     * Paybill) — whoever decided the destination shortcode/passkey is the
+     * only difference between these callers.
      *
      * @return array{MerchantRequestID:string,CheckoutRequestID:string,ResponseCode:string,ResponseDescription:string,CustomerMessage:string}
      *
@@ -436,10 +757,16 @@ class PaymentGatewayService
             return null;
         }
 
-        // An SMS top-up always settles into the platform shortcode and has
-        // no tenancy to derive a landlord from — it carries its own
-        // landlord_id instead (see SmsWalletService::initiateTopUp()).
-        if ($transaction->purpose === 'sms_topup') {
+        // An SMS top-up or subscription payment always settles into the
+        // platform shortcode and has no tenancy to derive a landlord from —
+        // each carries its own landlord_id/initiated_by instead (see
+        // SmsWalletService::initiateTopUp() /
+        // SubscriptionPaymentService::initiateStkPaymentRequest()). Fixes a
+        // latent gap (Stage 3-9 item 10): subscription_payment rows used to
+        // fall into the tenancy-lookup branch below, which always returns
+        // null for them (they have no tenancy), silently skipping
+        // reconciliation for every stuck subscription STK push.
+        if (in_array($transaction->purpose, ['sms_topup', 'subscription_payment'], true)) {
             $shortcode = (string) $this->platformSetting('shortcode');
             $passkey = (string) $this->platformEncryptedSetting('passkey');
         } else {
@@ -450,7 +777,7 @@ class PaymentGatewayService
                 return null;
             }
 
-            $direct = $this->isDirectlyConfigured($landlordId);
+            $direct = $this->collectionModeFor($landlordId) === 'direct';
             $shortcode = $direct
                 ? (string) LandlordSetting::get($landlordId, 'payout_shortcode')
                 : (string) $this->platformSetting('shortcode');

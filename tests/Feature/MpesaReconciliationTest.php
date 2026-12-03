@@ -246,4 +246,52 @@ class MpesaReconciliationTest extends TestCase
 
         $this->assertEquals('pending', $transaction->fresh()->status);
     }
+
+    /**
+     * Stage 3-9 item 10 — the exact gap this task found and fixed:
+     * PaymentGatewayService::queryStkStatus() used to fall into the
+     * tenancy-lookup branch for every purpose except 'sms_topup', which
+     * always returns null for a subscription_payment row (it has no
+     * tenancy) — so mpesa:reconcile-pending could never actually ask
+     * Safaricom about a stuck subscription STK push at all; it just sat
+     * 'pending' until the generic 10-minute no-answer escalation. Now
+     * routed through the same platform-shortcode branch as sms_topup, so a
+     * real provider answer (cancelled here) is actually applied.
+     */
+    public function test_reconciliation_now_actually_queries_safaricom_for_a_stuck_subscription_payment(): void
+    {
+        $this->configureMpesa();
+        $this->seed();
+        $landlord = \App\Models\User::role('landlord')->firstOrFail();
+        $plan = \App\Models\SubscriptionPlan::create(['name' => 'Monthly', 'billing_period' => 'monthly', 'price' => 1000, 'currency' => 'KES', 'is_active' => true]);
+        $payment = app(\App\Services\SubscriptionPaymentService::class)->createPaymentRequest($landlord, $plan);
+
+        Http::fake([
+            '*/oauth/v1/generate*' => Http::response(['access_token' => 'fake-token', 'expires_in' => 3599]),
+            '*/mpesa/stkpushquery/v1/query' => Http::response([
+                'ResponseCode' => '0',
+                'CheckoutRequestID' => 'checkout-reconcile-sub-1',
+                'ResultCode' => 1032,
+                'ResultDesc' => 'Request cancelled by user.',
+            ]),
+        ]);
+
+        $transaction = MpesaTransaction::create([
+            'tenancy_id' => null,
+            'landlord_id' => $landlord->id,
+            'initiated_by' => $landlord->id,
+            'phone' => '254712345678',
+            'amount' => 1000,
+            'purpose' => 'subscription_payment',
+            'subscription_payment_id' => $payment->id,
+            'checkout_request_id' => 'checkout-reconcile-sub-1',
+            'status' => 'pending',
+        ]);
+        $transaction->forceFill(['created_at' => now()->subMinutes(5)])->save();
+
+        $this->artisan('mpesa:reconcile-pending')->assertExitCode(0);
+
+        $this->assertEquals('cancelled', $transaction->fresh()->status);
+        $this->assertEquals('pending_submission', $payment->fresh()->status);
+    }
 }

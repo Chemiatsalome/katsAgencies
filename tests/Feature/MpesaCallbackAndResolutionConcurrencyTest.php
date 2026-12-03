@@ -73,17 +73,16 @@ class MpesaCallbackAndResolutionConcurrencyTest extends TestCase
         $this->assertNotNull($transaction->cancellation_requested_at, 'The cancellation-request record itself is history and must not be erased by the later resolution.');
     }
 
-    public function test_admin_resolution_cannot_overwrite_an_already_successful_callback(): void
+    public function test_landlord_resolution_cannot_overwrite_an_already_successful_callback(): void
     {
         $this->seed();
-        $tenancy = Tenancy::active()->firstOrFail();
-        $admin = User::factory()->create();
-        $admin->syncRoles(['admin']);
+        $tenancy = Tenancy::active()->with('house.block.property')->firstOrFail();
+        $landlord = $tenancy->house->block->property->landlord;
 
-        $transaction = $this->pendingTransaction($tenancy, 'checkout-concurrency-admin-vs-success-1');
+        $transaction = $this->pendingTransaction($tenancy, 'checkout-concurrency-landlord-vs-success-1');
 
         app(MpesaCallbackController::class)->processResult(
-            'checkout-concurrency-admin-vs-success-1', 0, 'Success',
+            'checkout-concurrency-landlord-vs-success-1', 0, 'Success',
             $this->genuineSuccessPayload(5000, 'REAL-CALLBACK-RECEIPT-1'),
         );
         $this->assertEquals('success', $transaction->fresh()->status);
@@ -92,70 +91,67 @@ class MpesaCallbackAndResolutionConcurrencyTest extends TestCase
         $this->expectException(\InvalidArgumentException::class);
 
         try {
-            app(MpesaInvestigationService::class)->resolveAsFailed($transaction, $admin, 'Attempting to overwrite a real success — must be rejected.');
+            app(MpesaInvestigationService::class)->resolveAsFailed($transaction, $landlord, 'Attempting to overwrite a real success — must be rejected.');
         } finally {
             $transaction->refresh();
-            $this->assertEquals('success', $transaction->status, 'An admin action must never downgrade an already-successful transaction.');
+            $this->assertEquals('success', $transaction->status, 'A landlord action must never downgrade an already-successful transaction.');
             $this->assertEquals('REAL-CALLBACK-RECEIPT-1', $transaction->mpesa_receipt_number);
             $this->assertEquals($paymentIdBefore, $transaction->payment_id);
         }
     }
 
-    public function test_a_late_callback_cannot_overwrite_a_completed_admin_resolution(): void
+    public function test_a_late_callback_cannot_overwrite_a_completed_landlord_resolution(): void
     {
         $this->seed();
-        $tenancy = Tenancy::active()->firstOrFail();
-        $admin = User::factory()->create();
-        $admin->syncRoles(['admin']);
+        $tenancy = Tenancy::active()->with('house.block.property')->firstOrFail();
+        $landlord = $tenancy->house->block->property->landlord;
 
-        $transaction = $this->pendingTransaction($tenancy, 'checkout-concurrency-callback-vs-admin-1');
+        $transaction = $this->pendingTransaction($tenancy, 'checkout-concurrency-callback-vs-landlord-1');
 
-        app(MpesaInvestigationService::class)->resolveAsFailed($transaction, $admin, 'Tenant confirmed by phone this was declined.');
+        app(MpesaInvestigationService::class)->resolveAsFailed($transaction, $landlord, 'Tenant confirmed by phone this was declined.');
         $this->assertEquals('failed', $transaction->fresh()->status);
 
         $paymentCountBefore = Payment::where('tenancy_id', $tenancy->id)->count();
 
         // A genuinely late callback (e.g. a delayed/retried Safaricom POST)
-        // arriving after the admin already closed this out — must be a
+        // arriving after the landlord already closed this out — must be a
         // no-op, exactly like any other already-finished transaction.
         app(MpesaCallbackController::class)->processResult(
-            'checkout-concurrency-callback-vs-admin-1', 0, 'Success',
-            $this->genuineSuccessPayload(5000, 'LATE-CALLBACK-AFTER-ADMIN-1'),
+            'checkout-concurrency-callback-vs-landlord-1', 0, 'Success',
+            $this->genuineSuccessPayload(5000, 'LATE-CALLBACK-AFTER-LANDLORD-1'),
         );
 
         $transaction->refresh();
-        $this->assertEquals('failed', $transaction->status, 'A late callback must never overwrite a completed admin resolution.');
+        $this->assertEquals('failed', $transaction->status, 'A late callback must never overwrite a completed landlord resolution.');
         $this->assertNull($transaction->mpesa_receipt_number);
-        $this->assertEquals($paymentCountBefore, Payment::where('tenancy_id', $tenancy->id)->count(), 'No payment may be created from a callback that arrives after admin resolution.');
+        $this->assertEquals($paymentCountBefore, Payment::where('tenancy_id', $tenancy->id)->count(), 'No payment may be created from a callback that arrives after landlord resolution.');
     }
 
     public function test_repeated_resolution_attempts_cannot_produce_duplicate_credits(): void
     {
         $this->seed();
-        $tenancy = Tenancy::active()->firstOrFail();
-        $admin = User::factory()->create();
-        $admin->syncRoles(['admin']);
+        $tenancy = Tenancy::active()->with('house.block.property')->firstOrFail();
+        $landlord = $tenancy->house->block->property->landlord;
 
         $transaction = $this->pendingTransaction($tenancy, 'checkout-concurrency-repeat-resolve-1');
 
-        app(MpesaInvestigationService::class)->resolveAsCancelled($transaction, $admin, 'First resolution.');
+        app(MpesaInvestigationService::class)->resolveAsCancelled($transaction, $landlord, 'First resolution.');
         $this->assertEquals('cancelled', $transaction->fresh()->status);
 
         $this->expectException(\InvalidArgumentException::class);
 
         try {
-            app(MpesaInvestigationService::class)->resolveAsFailed($transaction, $admin, 'Second, conflicting resolution attempt — must be rejected.');
+            app(MpesaInvestigationService::class)->resolveAsFailed($transaction, $landlord, 'Second, conflicting resolution attempt — must be rejected.');
         } finally {
             $this->assertEquals('cancelled', $transaction->fresh()->status, 'The first, already-applied resolution must stand — a second attempt must never flip it.');
         }
     }
 
-    public function test_a_duplicate_real_callback_after_admin_resolution_still_does_not_double_credit(): void
+    public function test_a_duplicate_real_callback_after_landlord_resolution_still_does_not_double_credit(): void
     {
         $this->seed();
         $tenancy = Tenancy::active()->with('house.block.property')->firstOrFail();
-        $admin = User::factory()->create();
-        $admin->syncRoles(['admin']);
+        $landlord = $tenancy->house->block->property->landlord;
 
         $charge = \App\Models\RentCharge::create([
             'tenancy_id' => $tenancy->id,
@@ -165,23 +161,23 @@ class MpesaCallbackAndResolutionConcurrencyTest extends TestCase
         $payment = Payment::create([
             'tenancy_id' => $tenancy->id, 'rent_charge_id' => $charge->id,
             'amount' => 5000, 'payment_date' => now()->format('Y-m-d'), 'method' => 'cash',
-            'reference_number' => 'ADMIN-LINKED-RECEIPT-1', 'recorded_by' => $admin->id, 'status' => 'confirmed',
+            'reference_number' => 'LANDLORD-LINKED-RECEIPT-1', 'recorded_by' => $landlord->id, 'status' => 'confirmed',
         ]);
 
-        $transaction = $this->pendingTransaction($tenancy, 'checkout-concurrency-admin-success-then-callback-1');
-        app(MpesaInvestigationService::class)->resolveAsSuccessful($transaction, $admin, 'ADMIN-LINKED-RECEIPT-1', 'Found on bank statement.');
+        $transaction = $this->pendingTransaction($tenancy, 'checkout-concurrency-landlord-success-then-callback-1');
+        app(MpesaInvestigationService::class)->resolveAsSuccessful($transaction, $landlord, 'LANDLORD-LINKED-RECEIPT-1', 'Found on my M-Pesa statement.');
         $this->assertEquals('success', $transaction->fresh()->status);
 
         $paymentCountBefore = Payment::where('tenancy_id', $tenancy->id)->count();
 
         // Safaricom's real callback for the same push finally arrives after
-        // the admin already closed it out — must not create a second credit.
+        // the landlord already closed it out — must not create a second credit.
         app(MpesaCallbackController::class)->processResult(
-            'checkout-concurrency-admin-success-then-callback-1', 0, 'Success',
-            $this->genuineSuccessPayload(5000, 'ADMIN-LINKED-RECEIPT-1'),
+            'checkout-concurrency-landlord-success-then-callback-1', 0, 'Success',
+            $this->genuineSuccessPayload(5000, 'LANDLORD-LINKED-RECEIPT-1'),
         );
 
         $this->assertEquals($paymentCountBefore, Payment::where('tenancy_id', $tenancy->id)->count());
-        $this->assertEquals($payment->id, $transaction->fresh()->payment_id, 'Must still point at the admin-linked payment, not a new one.');
+        $this->assertEquals($payment->id, $transaction->fresh()->payment_id, 'Must still point at the landlord-linked payment, not a new one.');
     }
 }

@@ -21,14 +21,21 @@ use InvalidArgumentException;
  * administrator's evidence-based decision — never a synthetic callback
  * through MpesaCallbackController::processResult() standing in for either.
  *
- * `status` never gains a new value from this service. The 5 admin-visible
- * states the design requires map onto the existing columns like this:
+ * `status` never gains a new value from this service. The admin/landlord-
+ * visible states the design requires map onto the existing columns like
+ * this (see MpesaTransaction::investigationState() for the exact labels):
  *
  *   Awaiting provider response       status=pending,  investigation_outcome=null, cancellation_requested_at=null
  *   Cancellation requested           status=pending,  cancellation_requested_at set
  *   Requires manual verification     status=pending,  investigation_outcome=OUTCOME_ESCALATED
- *   Successfully resolved            status=success
- *   Failed/cancelled after verification   status IN (failed, cancelled), investigated_at set
+ *   Provider-confirmed                status=success,                        investigated_at=null
+ *   Resolved after verification      status IN (success, failed, cancelled), investigated_at set
+ *
+ * The last two are deliberately never collapsed into one "Successfully
+ * resolved" label regardless of status — a landlord (or admin, for the
+ * Kats-owned purposes they still resolve) manually linking/declaring an
+ * outcome must always read differently from Safaricom's own callback, so
+ * nothing ever looks like a fabricated provider confirmation.
  *
  * Every write here holds `lockForUpdate()` on the same transaction row
  * MpesaCallbackController::processResult() locks, and re-checks isFinished()
@@ -290,10 +297,12 @@ class MpesaInvestigationService
      * The landlord's own acknowledgement that the tenant's payment actually
      * arrived — follow-up review, decisions 1 & 2: this NEVER credits
      * anything and NEVER touches `status` or resolves the transaction. It
-     * only records that the landlord said so, and hands off to admin, who
-     * alone can close this out via resolveAsSuccessful() once a real,
-     * independently-confirmed Payment/DepositPayment has been recorded
-     * through the existing manual-entry workflow.
+     * only records that the landlord said so, for when they want to flag it
+     * immediately but haven't located the M-Pesa receipt yet; closing this
+     * out still needs an explicit resolveAsSuccessful() call (by this same
+     * landlord — see assertCanResolve()) once a real, independently-
+     * confirmed Payment/DepositPayment has been recorded through the
+     * existing manual-entry workflow.
      */
     public function recordLandlordReceivedPayment(MpesaTransaction $transaction, User $landlord): MpesaTransaction
     {
@@ -301,7 +310,7 @@ class MpesaInvestigationService
 
         $locked = $this->recordLandlordResponse($transaction, $landlord, MpesaTransaction::LANDLORD_RESPONSE_RECEIVED);
 
-        $this->notifyLandlordResponse($locked, true, $landlord);
+        $this->notifyLandlordResponse($locked, true);
 
         return $locked->fresh();
     }
@@ -309,11 +318,12 @@ class MpesaInvestigationService
     /**
      * The landlord's own acknowledgement that the money never arrived —
      * follow-up review, decision 2: this never itself cancels, fails, or
-     * otherwise changes the original transaction. It only tells admin an
+     * otherwise changes the original transaction. It only flags that an
      * investigation is needed; the tenant stays blocked from retrying until
-     * admin resolves the transaction through the existing, evidence-based
-     * resolveAsFailed()/resolveAsCancelled() methods (which already notify
-     * the tenant once that happens).
+     * this same landlord (see assertCanResolve()) resolves the transaction
+     * through the existing, evidence-based resolveAsFailed()/
+     * resolveAsCancelled() methods (which already notify the tenant once
+     * that happens).
      */
     public function recordLandlordDidNotReceivePayment(MpesaTransaction $transaction, User $landlord): MpesaTransaction
     {
@@ -321,7 +331,7 @@ class MpesaInvestigationService
 
         $locked = $this->recordLandlordResponse($transaction, $landlord, MpesaTransaction::LANDLORD_RESPONSE_NOT_RECEIVED);
 
-        $this->notifyLandlordResponse($locked, false, $landlord);
+        $this->notifyLandlordResponse($locked, false);
 
         return $locked->fresh();
     }
@@ -416,21 +426,21 @@ class MpesaInvestigationService
      * status: `investigated_at` being set is what marks this one as
      * admin-verified rather than provider-sourced.
      */
-    public function resolveAsFailed(MpesaTransaction $transaction, User $admin, string $reason): MpesaTransaction
+    public function resolveAsFailed(MpesaTransaction $transaction, User $actor, string $reason): MpesaTransaction
     {
-        return $this->resolveToTerminalStatus($transaction, $admin, 'failed', MpesaTransaction::OUTCOME_RESOLVED_FAILED, $reason);
+        return $this->resolveToTerminalStatus($transaction, $actor, 'failed', MpesaTransaction::OUTCOME_RESOLVED_FAILED, $reason);
     }
 
-    public function resolveAsCancelled(MpesaTransaction $transaction, User $admin, string $reason): MpesaTransaction
+    public function resolveAsCancelled(MpesaTransaction $transaction, User $actor, string $reason): MpesaTransaction
     {
-        return $this->resolveToTerminalStatus($transaction, $admin, 'cancelled', MpesaTransaction::OUTCOME_RESOLVED_CANCELLED, $reason);
+        return $this->resolveToTerminalStatus($transaction, $actor, 'cancelled', MpesaTransaction::OUTCOME_RESOLVED_CANCELLED, $reason);
     }
 
-    private function resolveToTerminalStatus(MpesaTransaction $transaction, User $admin, string $status, string $outcome, string $reason): MpesaTransaction
+    private function resolveToTerminalStatus(MpesaTransaction $transaction, User $actor, string $status, string $outcome, string $reason): MpesaTransaction
     {
-        $this->assertAdmin($admin);
+        $this->assertCanResolve($actor, $transaction);
 
-        $locked = DB::transaction(function () use ($transaction, $admin, $status, $outcome, $reason) {
+        $locked = DB::transaction(function () use ($transaction, $actor, $status, $outcome, $reason) {
             $locked = MpesaTransaction::where('id', $transaction->id)->lockForUpdate()->first();
 
             if (! $locked) {
@@ -444,7 +454,7 @@ class MpesaInvestigationService
             $locked->update([
                 'status' => $status,
                 'investigated_at' => now(),
-                'investigated_by' => $admin->id,
+                'investigated_by' => $actor->id,
                 'investigation_outcome' => $outcome,
                 'investigation_notes' => $reason,
                 'result_desc' => $reason,
@@ -467,11 +477,11 @@ class MpesaInvestigationService
      * never fabricates a credit itself. It only closes the loop between a
      * stuck transaction and a payment that genuinely, separately exists.
      */
-    public function resolveAsSuccessful(MpesaTransaction $transaction, User $admin, string $referenceNumber, string $reason): MpesaTransaction
+    public function resolveAsSuccessful(MpesaTransaction $transaction, User $actor, string $referenceNumber, string $reason): MpesaTransaction
     {
-        $this->assertAdmin($admin);
+        $this->assertCanResolve($actor, $transaction);
 
-        $locked = DB::transaction(function () use ($transaction, $admin, $referenceNumber, $reason) {
+        $locked = DB::transaction(function () use ($transaction, $actor, $referenceNumber, $reason) {
             $locked = MpesaTransaction::where('id', $transaction->id)->lockForUpdate()->first();
 
             if (! $locked) {
@@ -522,7 +532,7 @@ class MpesaInvestigationService
                 'payment_id' => $locked->purpose === 'deposit' ? $locked->payment_id : $linked->id,
                 'deposit_payment_id' => $locked->purpose === 'deposit' ? $linked->id : $locked->deposit_payment_id,
                 'investigated_at' => now(),
-                'investigated_by' => $admin->id,
+                'investigated_by' => $actor->id,
                 'investigation_outcome' => MpesaTransaction::OUTCOME_RESOLVED_SUCCESSFUL,
                 'investigation_notes' => $reason,
                 'investigation_reference' => $referenceNumber,
@@ -589,7 +599,7 @@ class MpesaInvestigationService
         }
     }
 
-    private function notifyLandlordResponse(MpesaTransaction $transaction, bool $received, User $landlord): void
+    private function notifyLandlordResponse(MpesaTransaction $transaction, bool $received): void
     {
         $tenancy = $transaction->tenancy()->with('tenant')->first();
 
@@ -597,36 +607,23 @@ class MpesaInvestigationService
             return;
         }
 
-        $amount = number_format((float) $transaction->amount, 2);
-        $purposeLabel = $transaction->purpose === 'deposit' ? 'deposit' : 'rent';
-        $tenantName = $tenancy->tenant?->name ?? 'The tenant';
-
-        // Admin is told either way — this is the handoff point where the
-        // landlord's own knowledge becomes admin's job to verify and close
-        // out (decision 1: only admin's resolveAsSuccessful()/
-        // resolveAsFailed()/resolveAsCancelled() may actually touch status).
-        $adminBody = $received
-            ? "{$landlord->name} confirmed receiving {$tenantName}'s KSh {$amount} {$purposeLabel} payment. Verify it against a recorded Payment/Deposit Payment and resolve the original transaction via Incoming Payments."
-            : "{$landlord->name} says they did NOT receive {$tenantName}'s KSh {$amount} {$purposeLabel} payment. The original M-Pesa transaction needs investigation and safe resolution before the tenant can retry.";
-
-        foreach (User::role('admin')->get() as $admin) {
-            $this->notifications->notify(
-                $admin,
-                $received ? 'landlord_confirmed_mpesa_payment_received' : 'landlord_denies_mpesa_payment_received',
-                $received ? 'Landlord Confirmed a Stuck M-Pesa Payment Was Received' : 'Landlord Says a Stuck M-Pesa Payment Was Not Received',
-                $adminBody,
-                ['in_app', 'email'],
-                $transaction,
-            );
-        }
+        // Privacy/authority revision: admin is deliberately NOT notified
+        // here any more. This used to tell every admin the tenant's name
+        // and exact amount as "the handoff point where the landlord's own
+        // knowledge becomes admin's job to verify and close out" — but
+        // direct-collection money never touches Kats' account, and
+        // resolving it is now this same landlord's own call (see
+        // assertCanResolve()), not admin's. Admin has no remaining
+        // operational need to see a specific tenant's identity here, so
+        // this no longer leaks it to them.
 
         // Only the "received" case tells the tenant anything new — "not
         // received" changes nothing yet; the tenant stays exactly as
-        // informed (still unresolved, still blocked) until admin actually
-        // resolves it, which already notifies them via notifyResolution().
-        // Wording deliberately distinguishes acknowledgement from an actual
-        // financial record (clarification 5) — never implies the payment
-        // has been recorded yet.
+        // informed (still unresolved, still blocked) until the landlord
+        // actually resolves it, which already notifies them via
+        // notifyResolution(). Wording deliberately distinguishes
+        // acknowledgement from an actual financial record (clarification 5)
+        // — never implies the payment has been recorded yet.
         if ($received && $tenancy->tenant) {
             $this->notifications->notify(
                 $tenancy->tenant,
@@ -679,6 +676,40 @@ class MpesaInvestigationService
         if (! $admin->hasRole('admin')) {
             throw new AuthorizationException('Only an administrator can take this action.');
         }
+    }
+
+    /**
+     * Who may actually close out a stuck transaction depends on who the
+     * money's real recipient is — never a blanket admin-only rule. Kats is
+     * the recipient for sms_topup/subscription_payment (a landlord paying
+     * Kats must never be allowed to vouch for their own payment, so these
+     * stay strictly admin-only, verified against Kats' own M-Pesa
+     * statement). For rent/deposit, direct collection means the landlord is
+     * the actual recipient — Kats' money never touched this transaction, so
+     * the landlord is the only one with first-hand evidence either way,
+     * exactly the same `assertLandlordAccess()` scope already used for the
+     * lighter-weight acknowledgement actions above.
+     *
+     * Deliberately no admin override here, which means explicitly refusing
+     * `Property::accessibleBy()`'s usual admin-sees-everything bypass (every
+     * other screen in this app relies on that bypass for support purposes) —
+     * resolving a direct-collection transaction responsibly means looking at
+     * which specific tenant paid what, and Kats staff have no business
+     * reason to see that for money that never touched Kats' own account.
+     */
+    private function assertCanResolve(User $actor, MpesaTransaction $transaction): void
+    {
+        if (in_array($transaction->purpose, ['sms_topup', 'subscription_payment'], true)) {
+            $this->assertAdmin($actor);
+
+            return;
+        }
+
+        if ($actor->hasRole('admin')) {
+            throw new AuthorizationException('Kats staff do not resolve direct-collection rent/deposit payments — only the landlord (or an assigned manager) who actually received this money can.');
+        }
+
+        $this->assertLandlordAccess($actor, $transaction);
     }
 
     /** Never persists a credential Safaricom's response might (even if it never has in practice) echo back. */

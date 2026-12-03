@@ -27,4 +27,23 @@ class MpesaService
 
         return $digits;
     }
+
+    /**
+     * Phase 10: every raw string a phone number might already be stored as
+     * in the database for a given normalized 2547XXXXXXXX value — tenants.
+     * phone has never been normalized at write time before this phase, so
+     * the same real number can legitimately be on file as "0712345678",
+     * "254712345678", "+254712345678", or bare "712345678". Used to match
+     * an existing Tenant via `whereIn('phone', ...)` (an indexed lookup on
+     * a handful of literal values) instead of normalizing every row
+     * already in the table, which would mean a full scan.
+     *
+     * @return string[]
+     */
+    public function equivalentRawPhoneFormats(string $normalized): array
+    {
+        $subscriberNumber = substr($normalized, 3);
+
+        return [$normalized, '+'.$normalized, '0'.$subscriberNumber, $subscriberNumber];
+    }
 }
