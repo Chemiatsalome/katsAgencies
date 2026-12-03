@@ -1,3 +1,10 @@
+import intlTelInput from 'intl-tel-input/intlTelInputWithUtils';
+import 'intl-tel-input/styles';
+
+import { beginRequest, initGlobalLoadingIndicator } from './global-loading';
+
+initGlobalLoadingIndicator();
+
 import {
     Chart,
     BarController,
@@ -28,50 +35,73 @@ const TEAL = '#168A8A';
 const GRID = '#E2E8F0';
 const TICK = '#64748B';
 
-// A validation error can land anywhere on a long page (e.g. a form far
-// below the fold) and, since Livewire updates the DOM in place rather than
-// navigating, nothing otherwise draws the eye to it — it's easy to click
-// "Submit" and see no visible change at all. Whenever a new, non-empty
-// <x-input-error> list appears anywhere on the page, scroll straight to the
-// first one and focus its field, the same way a native browser form would.
-// A MutationObserver (rather than hooking Livewire's own lifecycle events)
-// catches this uniformly for every form without each one needing its own
-// x-init scroll handler.
+// A validation error, or a success flash banner (session('status') —
+// see <div data-flash-status> in e.g. Admin Settings), can land anywhere on
+// a long page (e.g. a form far below the fold) and, since Livewire updates
+// the DOM in place rather than navigating, nothing otherwise draws the eye
+// to it — it's easy to click "Save"/"Test Connection" and see no visible
+// change at all. Whenever either appears anywhere on the page, scroll
+// straight to it (and, for an error, focus its field), the same way a
+// native browser form submission would. A MutationObserver (rather than
+// hooking Livewire's own lifecycle events) catches this uniformly for
+// every form without each one needing its own x-init scroll handler.
+//
+// The same observer also centrally covers every multi-step wizard
+// (Properties\Wizard, Managers\Form, and any future one): each gives its
+// per-step progress-indicator-and-content block a wire:key that changes
+// with the step and a [data-wizard-step-top] marker (see each wizard's own
+// blade comment), so Livewire always removes and re-inserts that whole
+// block — rather than patching it in place — on every Next/Back. That
+// "freshly added node" is indistinguishable, to this observer, from a
+// freshly-added error list, which is exactly what gives validation errors
+// priority: if goToStepN() fails validation, the step doesn't actually
+// change (no new wire:key'd block is inserted) but a new error list is, so
+// handleNewFeedback() below scrolls to the error instead of the step — the
+// one place this must NOT scroll to the step's own top. Each marker's own
+// scroll-mt-20 utility class (not JS) accounts for the layout's sticky
+// header, since that offset is a CSS layout fact, not a runtime one.
 (() => {
     let scheduled = false;
 
-    const handleNewErrors = () => {
+    const matches = (node, selector) => node.matches?.(selector) || !! node.querySelector?.(selector);
+    const find = (selector) => document.querySelector(selector);
+
+    const handleNewFeedback = () => {
         scheduled = false;
 
-        const errorList = document.querySelector('ul.text-danger:not(:empty)');
-        if (! errorList) {
+        const errorList = find('ul.text-danger:not(:empty)');
+        if (errorList) {
+            errorList.scrollIntoView({ behavior: 'smooth', block: 'center' });
+
+            const field = errorList.closest('div, td')?.querySelector('input, select, textarea');
+            field?.focus({ preventScroll: true });
             return;
         }
 
-        errorList.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        const wizardStepTop = find('[data-wizard-step-top]');
+        if (wizardStepTop) {
+            wizardStepTop.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            return;
+        }
 
-        const field = errorList.closest('div, td')?.querySelector('input, select, textarea');
-        field?.focus({ preventScroll: true });
+        const statusBanner = find('[data-flash-status]');
+        statusBanner?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     };
 
     new MutationObserver((mutations) => {
-        const hasNewErrorList = mutations.some((mutation) =>
-            Array.from(mutation.addedNodes).some((node) => {
-                if (node.nodeType !== Node.ELEMENT_NODE) {
-                    return false;
-                }
-
-                return (node.matches?.('ul.text-danger') && node.textContent.trim())
-                    || Array.from(node.querySelectorAll?.('ul.text-danger') ?? []).some((el) => el.textContent.trim());
-            })
+        const hasNewFeedback = mutations.some((mutation) =>
+            Array.from(mutation.addedNodes).some((node) =>
+                node.nodeType === Node.ELEMENT_NODE
+                && (matches(node, 'ul.text-danger') || matches(node, '[data-flash-status]') || matches(node, '[data-wizard-step-top]'))
+            )
         );
 
-        if (hasNewErrorList && ! scheduled) {
+        if (hasNewFeedback && ! scheduled) {
             scheduled = true;
             // Livewire morphs the DOM in several small steps — waiting a
-            // tick lets the error's own container finish laying out
+            // tick lets the feedback's own container finish laying out
             // before scrollIntoView measures its position.
-            requestAnimationFrame(handleNewErrors);
+            requestAnimationFrame(handleNewFeedback);
         }
     }).observe(document.body, { childList: true, subtree: true });
 })();
@@ -86,7 +116,7 @@ document.addEventListener('alpine:init', () => {
     // arrows-to + Enters) one; plain typing alone commits as manual text
     // on blur, with coordinates left null, which is exactly the existing
     // (pre-autocomplete) behaviour for that field.
-    window.Alpine.data('locationAutocomplete', ({ endpoint, addressProperty, latProperty, lonProperty, initial }) => ({
+    window.Alpine.data('locationAutocomplete', ({ endpoint, addressProperty, latProperty, lonProperty, initial, countryProperty }) => ({
         query: initial || '',
         suggestions: [],
         open: false,
@@ -121,9 +151,19 @@ document.addEventListener('alpine:init', () => {
 
         async search() {
             this.loading = true;
+            // The local "Searching…" text above already tells this field's
+            // own user what's happening; this just lets the one request
+            // this app makes outside Livewire also register on the global
+            // indicator, same as every Livewire action does.
+            const finishGlobalRequest = beginRequest();
 
             try {
-                const response = await fetch(`${endpoint}?q=${encodeURIComponent(this.query)}`, {
+                // Read live, not captured at init — the registration form's
+                // country dropdown can change after this component mounts,
+                // and suggestions should follow whatever's currently picked.
+                const country = countryProperty ? this.$wire.get(countryProperty) : null;
+                const countryQs = country ? `&country=${encodeURIComponent(country)}` : '';
+                const response = await fetch(`${endpoint}?q=${encodeURIComponent(this.query)}${countryQs}`, {
                     headers: { Accept: 'application/json' },
                 });
                 const data = await response.json();
@@ -138,6 +178,7 @@ document.addEventListener('alpine:init', () => {
                 this.open = false;
             } finally {
                 this.loading = false;
+                finishGlobalRequest();
             }
         },
 
@@ -177,6 +218,49 @@ document.addEventListener('alpine:init', () => {
         clearConfirmation() {
             this.confirmed = false;
             this.$refs.input?.focus();
+        },
+    }));
+
+    // Registration's phone field — a country-flag dropdown attached
+    // directly to the input (intl-tel-input manages its own UI; nothing
+    // else needs rendering for it). The same ISO2 code it resolves also
+    // drives the location-autocomplete's country bias on the same page,
+    // via countryProperty, so picking a country once applies to both
+    // fields rather than asking the landlord to pick it twice.
+    window.Alpine.data('phoneCountryInput', ({ phoneProperty, countryProperty, initialCountry }) => ({
+        init() {
+            // v29's API: there's no "auto" sentinel for initialCountry — leaving
+            // it empty is what triggers initialCountryLookup (the geoIpLookup
+            // replacement, which now returns a Promise instead of taking a
+            // callback).
+            intlTelInput(this.$refs.phone, {
+                initialCountry: initialCountry || '',
+                initialCountryLookup: () => Promise.resolve('ke'),
+            });
+
+            // Deliberately not stashed as `this.iti` — Alpine deep-wraps every
+            // property on this component in a reactive Proxy, and the Iti
+            // instance's methods read native private (#foo) fields, which throw
+            // "Cannot read private member" when called with `this` bound to that
+            // Proxy instead of the real instance. The plugin itself stores the
+            // unwrapped instance on the input element (`el.iti`), which Alpine's
+            // reactivity never touches, so read it from there instead.
+            const sync = () => {
+                const iti = this.$refs.phone.iti;
+                const data = iti.getSelectedCountry();
+                if (data?.iso2) {
+                    this.$wire.set(countryProperty, data.iso2.toUpperCase(), false);
+                }
+                this.$wire.set(phoneProperty, iti.getNumber() || this.$refs.phone.value, false);
+            };
+
+            this.$refs.phone.addEventListener('countrychange', sync);
+            this.$refs.phone.addEventListener('input', sync);
+            sync();
+        },
+
+        destroy() {
+            this.$refs.phone.iti?.destroy();
         },
     }));
 
