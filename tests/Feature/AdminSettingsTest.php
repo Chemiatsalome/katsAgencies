@@ -107,6 +107,22 @@ class AdminSettingsTest extends TestCase
         $this->assertEquals('USD', Setting::get('currency'));
     }
 
+    public function test_admin_can_update_the_kra_mri_rate(): void
+    {
+        $this->seed();
+
+        $admin = User::role('admin')->firstOrFail();
+
+        Livewire::actingAs($admin)
+            ->test(SettingsIndex::class)
+            ->assertSet('kra_mri_rate_percent', '7.5')
+            ->set('kra_mri_rate_percent', '10')
+            ->call('saveTaxSettings')
+            ->assertHasNoErrors();
+
+        $this->assertEquals('10', Setting::get('kra_mri_rate_percent'));
+    }
+
     public function test_admin_can_add_an_expense_category(): void
     {
         $this->seed();
@@ -143,7 +159,7 @@ class AdminSettingsTest extends TestCase
             ->set('mpesa_consumer_key', 'test-consumer-key')
             ->set('mpesa_consumer_secret', 'test-consumer-secret')
             ->set('mpesa_shortcode', '174379')
-            ->set('mpesa_callback_url', 'https://kats.example.test/mpesa/callback')
+            ->set('mpesa_callback_domain', 'https://kats.example.test')
             ->set('mpesa_passkey', 'test-passkey')
             ->set('mpesa_callback_secret', str_repeat('a', 40))
             ->call('savePayments')
@@ -168,7 +184,7 @@ class AdminSettingsTest extends TestCase
             ->test(SettingsIndex::class)
             ->set('mpesa_consumer_key', 'test-consumer-key')
             ->set('mpesa_shortcode', '174379')
-            ->set('mpesa_callback_url', 'https://kats.example.test/mpesa/callback')
+            ->set('mpesa_callback_domain', 'https://kats.example.test')
             // consumer_secret and passkey left blank deliberately
             ->call('savePayments')
             ->assertHasNoErrors();

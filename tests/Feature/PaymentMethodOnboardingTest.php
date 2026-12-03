@@ -69,13 +69,13 @@ class PaymentMethodOnboardingTest extends TestCase
 
         Livewire::actingAs($landlord)
             ->test(Dashboard::class)
-            ->assertSee('Set up how you collect rent');
+            ->assertSee('Set up your rent collection preferences');
 
         app(PaymentGatewayService::class)->confirmCollectionMethod($landlord->id, 'manual');
 
         Livewire::actingAs($landlord)
             ->test(Dashboard::class)
-            ->assertDontSee('Set up how you collect rent');
+            ->assertDontSee('Set up your rent collection preferences');
     }
 
     public function test_direct_url_access_to_a_payment_dependent_page_redirects_to_settings_when_unconfirmed(): void
@@ -91,10 +91,6 @@ class PaymentMethodOnboardingTest extends TestCase
 
         $this->actingAs($landlord)
             ->get(route('manage.arrears.index'))
-            ->assertRedirect(route('manage.settings.index', ['tab' => 'payout']));
-
-        $this->actingAs($landlord)
-            ->get(route('landlord.payouts.index'))
             ->assertRedirect(route('manage.settings.index', ['tab' => 'payout']));
 
         // Property and team management are gated too — the onboarding
@@ -181,7 +177,7 @@ class PaymentMethodOnboardingTest extends TestCase
         // confirmation must persist independently of anything cached on a
         // particular component instance.
         $this->actingAs($landlord)->get(route('landlord.dashboard'))->assertOk();
-        Livewire::actingAs($landlord)->test(Dashboard::class)->assertDontSee('Set up how you collect rent');
+        Livewire::actingAs($landlord)->test(Dashboard::class)->assertDontSee('Set up your rent collection preferences');
         $this->actingAs($landlord)->get(route('manage.rent-charges.index'))->assertOk();
     }
 

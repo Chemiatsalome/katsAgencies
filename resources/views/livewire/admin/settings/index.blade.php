@@ -135,9 +135,22 @@
                     <div class="flex items-center justify-between">
                         <div>
                             <h3 class="text-sm font-semibold text-charcoal">Kats Paybill (M-Pesa)</h3>
-                            <p class="text-xs text-brand-slate mt-1">The platform's own paybill — used for landlords' SMS wallet top-ups. Kats no longer collects new rent on any landlord's behalf, so no new tenant rent payment is ever routed here; it only still shows past rent collected this way before that change (see Disbursements).</p>
+                            <p class="text-xs text-brand-slate mt-1">
+                                Kats Agencies' platform payment gateway is used to receive payments for subscriptions, SMS wallet
+                                top-ups and other paid platform services. Tenant rental payments are not collected through this
+                                gateway.
+                            </p>
                         </div>
-                        <x-status-badge :status="$platformConfigured ? 'active' : 'inactive'" />
+                        <x-status-badge :status="match($gatewayReadiness['state']) { 'operational', 'ready_sandbox' => 'active', 'disabled' => 'inactive', 'not_configured', 'callback_invalid', 'auth_failed' => 'overdue', default => 'pending' }" />
+                    </div>
+                    <p class="text-sm font-medium text-charcoal">{{ $gatewayReadiness['label'] }}</p>
+                    @if ($lastConnectionTest)
+                        <p class="text-xs text-brand-slate">Last connection test: {{ $lastConnectionTest['status'] === 'success' ? 'succeeded' : 'failed' }} at {{ $lastConnectionTest['at'] }}.</p>
+                    @endif
+
+                    <div class="flex items-center gap-2">
+                        <input type="checkbox" id="mpesa_gateway_enabled" wire:model="mpesa_gateway_enabled" class="rounded border-brand-border">
+                        <x-input-label for="mpesa_gateway_enabled" value="Gateway enabled — disabling blocks new M-Pesa payment initiation for every product (SMS, subscriptions), but never blocks reconciling an already-initiated legitimate callback." class="!mb-0" />
                     </div>
 
                     <div>
@@ -146,6 +159,11 @@
                             <option value="sandbox">Sandbox (testing — never moves real money)</option>
                             <option value="production">Production (live)</option>
                         </select>
+                        @if ($mpesa_env === 'production')
+                            <p class="text-xs font-semibold text-danger mt-1">PRODUCTION — real money moves. Double-check every credential below against your live Daraja app before saving.</p>
+                        @else
+                            <p class="text-xs font-semibold text-warning mt-1">SANDBOX — test only, no real money moves.</p>
+                        @endif
                         <x-input-error :messages="$errors->get('mpesa_env')" class="mt-1" />
                     </div>
 
@@ -153,66 +171,87 @@
                         <div>
                             <x-input-label for="mpesa_consumer_key" value="Consumer Key" />
                             <x-text-input id="mpesa_consumer_key" type="text" wire:model="mpesa_consumer_key" class="mt-1 block w-full" />
+                            <p class="text-[11px] text-brand-slate mt-0.5">From your Daraja app's dashboard, under "Keys".</p>
                             <x-input-error :messages="$errors->get('mpesa_consumer_key')" class="mt-1" />
                         </div>
                         <div>
                             <x-input-label for="mpesa_consumer_secret" value="Consumer Secret" />
                             <x-text-input id="mpesa_consumer_secret" type="password" wire:model="mpesa_consumer_secret" class="mt-1 block w-full" placeholder="Leave blank to keep existing value" />
+                            <p class="text-[11px] text-brand-slate mt-0.5">Same Daraja app page, shown once — stored encrypted here.</p>
                             <x-input-error :messages="$errors->get('mpesa_consumer_secret')" class="mt-1" />
                         </div>
                     </div>
 
                     <div class="grid grid-cols-2 gap-4">
                         <div>
-                            <x-input-label for="mpesa_shortcode" value="Shortcode (Paybill/Till)" />
+                            <x-input-label for="mpesa_shortcode" value="Business Shortcode" />
                             <x-text-input id="mpesa_shortcode" type="text" wire:model="mpesa_shortcode" class="mt-1 block w-full" />
+                            <p class="text-[11px] text-brand-slate mt-0.5">The Paybill/Till number Safaricom issued for this app — not 174379 unless this is genuinely a sandbox test.</p>
                             <x-input-error :messages="$errors->get('mpesa_shortcode')" class="mt-1" />
                         </div>
                         <div>
-                            <x-input-label for="mpesa_passkey" value="Daraja Passkey" />
-                            <x-text-input id="mpesa_passkey" type="password" wire:model="mpesa_passkey" class="mt-1 block w-full" placeholder="Leave blank to keep existing value" />
-                            <x-input-error :messages="$errors->get('mpesa_passkey')" class="mt-1" />
+                            <x-input-label for="mpesa_shortcode_type" value="Shortcode Type" />
+                            <select id="mpesa_shortcode_type" wire:model="mpesa_shortcode_type" class="mt-1 block w-full rounded-md border-brand-border">
+                                <option value="paybill">Paybill</option>
+                                <option value="till">Till</option>
+                            </select>
                         </div>
                     </div>
 
                     <div>
-                        <x-input-label for="mpesa_callback_url" value="Callback URL" />
-                        <p class="text-xs text-brand-slate mb-1">
-                            Just the public HTTPS base — e.g. your ngrok URL plus <span class="font-mono">/mpesa/callback</span>. Do not paste the secret into this field; it's added automatically (see below). Nothing needs registering with Safaricom separately — this is sent fresh with every payment request.
-                        </p>
-                        <x-text-input id="mpesa_callback_url" type="text" wire:model="mpesa_callback_url" class="mt-1 block w-full" placeholder="https://your-domain.com/mpesa/callback" />
-                        <x-input-error :messages="$errors->get('mpesa_callback_url')" class="mt-1" />
-                    </div>
-
-                    <div>
-                        <x-input-label for="mpesa_callback_secret" value="Callback Secret" />
-                        <p class="text-xs text-brand-slate mb-1">
-                            Appended to the Callback URL above automatically — Daraja callbacks carry no signature of their own, so this is what stops a forged "payment succeeded" request.
-                        </p>
-                        <div class="flex gap-2">
-                            <x-text-input id="mpesa_callback_secret" type="text" wire:model="mpesa_callback_secret" class="block w-full font-mono text-xs" />
-                            <x-secondary-button type="button" wire:click="generateCallbackSecret">Generate New</x-secondary-button>
-                        </div>
-                        <x-input-error :messages="$errors->get('mpesa_callback_secret')" class="mt-1" />
-                        @if ($mpesa_callback_url && $mpesa_callback_secret)
-                            <p class="text-xs text-brand-slate mt-2 break-all">For reference only — this is the full URL Safaricom will actually be sent (do not paste it into the field above): <span class="font-mono">{{ rtrim($mpesa_callback_url, '/') }}/{{ $mpesa_callback_secret }}</span></p>
-                        @endif
-                    </div>
-
-                    <div>
-                        <x-input-label for="sms_rate_per_message" value="SMS Rate (KSh per message)" />
-                        <p class="text-xs text-brand-slate mb-1">
-                            What a landlord's SMS wallet is charged per rent-reminder text sent. SMS is an optional, self-serve add-on — a landlord tops up their own wallet via this same M-Pesa paybill; reminders just fall back to in-app/email when their balance runs out.
-                        </p>
-                        <x-text-input id="sms_rate_per_message" type="number" step="0.01" min="0" wire:model="sms_rate_per_message" class="block w-40" />
-                        <x-input-error :messages="$errors->get('sms_rate_per_message')" class="mt-1" />
+                        <x-input-label for="mpesa_passkey" value="Daraja Passkey" />
+                        <x-text-input id="mpesa_passkey" type="password" wire:model="mpesa_passkey" class="mt-1 block w-full" placeholder="Leave blank to keep existing value" />
+                        <p class="text-[11px] text-brand-slate mt-0.5">From Daraja's "Lipa na M-Pesa Online" product page for this shortcode — required only to let landlords pay in-app via STK push.</p>
+                        <x-input-error :messages="$errors->get('mpesa_passkey')" class="mt-1" />
                     </div>
 
                     <div class="flex items-center gap-3">
                         <x-primary-button type="submit">Save Payment Settings</x-primary-button>
-                        <x-secondary-button type="button" wire:click="testConnection">Test Connection</x-secondary-button>
+                        <x-secondary-button type="button" wire:click="testConnection">Save & Verify Configuration</x-secondary-button>
                     </div>
-                    <p class="text-xs text-brand-slate">Save your changes first, then Test Connection to confirm Safaricom accepts them.</p>
+                    <p class="text-xs text-brand-slate">Save first, then Save &amp; Verify to confirm Safaricom accepts these credentials and the callback configuration is valid. This never initiates a real payment or simulates a fake callback.</p>
+
+                    <details class="border-t border-brand-border pt-4">
+                        <summary class="text-sm font-semibold text-charcoal cursor-pointer">Advanced Settings</summary>
+                        <div class="mt-3 space-y-4">
+                            <div>
+                                <x-input-label for="mpesa_callback_domain" value="Callback Domain Override (local/sandbox testing only)" />
+                                <p class="text-xs text-brand-slate mb-1">
+                                    Domain only — e.g. an ngrok host like <span class="font-mono">https://abcd1234.ngrok-free.app</span>. Never a full
+                                    URL with a path, and never the secret — the callback path and secret are always generated automatically, never
+                                    typed in here (this is exactly the field that caused a real incident: a doubled secret broke every callback
+                                    silently). Leave blank in production — Kats' own app URL (<span class="font-mono">{{ $appUrl }}</span>) is used automatically.
+                                </p>
+                                <x-text-input id="mpesa_callback_domain" type="text" wire:model="mpesa_callback_domain" class="mt-1 block w-full" placeholder="https://your-ngrok-domain.ngrok-free.app" />
+                                <x-input-error :messages="$errors->get('mpesa_callback_domain')" class="mt-1" />
+                            </div>
+
+                            <div>
+                                <x-input-label value="Callback Secret" />
+                                <p class="text-xs text-brand-slate mb-1">
+                                    Daraja callbacks carry no signature of their own — this is what stops a forged "payment succeeded" request.
+                                    Masked by default; only reveal, copy or rotate it if you actually need to.
+                                </p>
+                                <div class="flex gap-2 items-center">
+                                    @if ($revealCallbackSecret)
+                                        <x-text-input type="text" wire:model="mpesa_callback_secret" class="block w-full font-mono text-xs" readonly />
+                                        <x-secondary-button type="button" wire:click="hideSecret">Hide</x-secondary-button>
+                                    @else
+                                        <x-text-input type="text" value="••••••••••••••••••••••••" class="block w-full font-mono text-xs" readonly />
+                                        <x-secondary-button type="button" wire:click="revealSecret">Reveal</x-secondary-button>
+                                    @endif
+                                    <x-secondary-button type="button" wire:click="rotateCallbackSecret" wire:confirm="Rotating invalidates any callback currently in flight for a payment request initiated before this change. Continue?">Rotate</x-secondary-button>
+                                </div>
+                                <x-input-error :messages="$errors->get('mpesa_callback_secret')" class="mt-1" />
+                            </div>
+
+                            <div>
+                                <x-input-label value="Full Callback URL (what Safaricom is actually sent)" />
+                                <p class="text-xs text-brand-slate break-all font-mono mt-1">{{ $callbackUrlPreview }}</p>
+                                <p class="text-[11px] text-brand-slate mt-1">Generated automatically from the domain above, the registered callback route, and the secret — there is nothing to copy-paste here; it is never built by hand.</p>
+                            </div>
+                        </div>
+                    </details>
                 </form>
             @endif
         </div>
