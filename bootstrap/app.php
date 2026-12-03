@@ -37,7 +37,6 @@ return Application::configure(basePath: dirname(__DIR__))
         $schedule->command('notifications:rent-reminders')->dailyAt('07:00');
         $schedule->command('notifications:contract-expiry')->dailyAt('07:15');
         $schedule->command('notifications:renewal-reminders')->dailyAt('07:30');
-        $schedule->command('notifications:disbursements-overdue')->dailyAt('08:00');
         $schedule->command('notifications:utility-balance-reminders')->dailyAt('07:45');
         $schedule->command('notifications:water-reading-reminders')->dailyAt('07:50');
         // The spec's chosen initial retrieval date — explicitly
@@ -49,16 +48,43 @@ return Application::configure(basePath: dirname(__DIR__))
         $schedule->command('utilities:retrieve-kplc-bills')->monthlyOn(5, '07:00')->timezone('Africa/Nairobi');
         $schedule->command('tenant-invitations:expire')->hourly();
         $schedule->command('maintenance:generate-recurring-tasks')->dailyAt('06:00');
+
+        // Phase 2 — Communication Centre / Subscription Management. None of
+        // these have any effect while the platform sits at its deployment
+        // defaults (FREE_ACCESS, no announcement published, no enforcement
+        // scheduled) — see SubscriptionService/AnnouncementService for the
+        // guards each one relies on.
+        $schedule->command('announcements:publish-scheduled')->everyFiveMinutes();
+        $schedule->command('subscriptions:expire-overdue')->dailyAt('01:00');
+        $schedule->command('subscriptions:enforce-schedule')->dailyAt('01:15');
+        $schedule->command('notifications:subscription-reminders')->dailyAt('08:00');
     })
     ->withMiddleware(function (Middleware $middleware): void {
+        // Pre-deployment hardening (SA-11): applies to every response,
+        // including the M-Pesa callback route — see SecurityHeaders' own
+        // docblock for exactly what this does and does not add, and why.
+        $middleware->append(\App\Http\Middleware\SecurityHeaders::class);
+
         $middleware->alias([
             'role' => \Spatie\Permission\Middleware\RoleMiddleware::class,
             'permission' => \Spatie\Permission\Middleware\PermissionMiddleware::class,
             'role_or_permission' => \Spatie\Permission\Middleware\RoleOrPermissionMiddleware::class,
+            'collection.confirmed' => \App\Http\Middleware\EnsureCollectionMethodConfirmed::class,
+            'feature.allowed' => \App\Http\Middleware\EnsureFeatureNotRestricted::class,
         ]);
 
         $middleware->web(append: [
+            // Pre-deployment hardening (SA-10): Laravel's own built-in
+            // session guard — without it, changing your password (e.g.
+            // because you suspect your session was compromised) never
+            // invalidated any *other* already-authenticated session for
+            // the same user; that session just kept working indefinitely.
+            // First, since it only ever acts on a genuine password
+            // mismatch (a rare, deliberate event), never on normal
+            // requests.
+            \Illuminate\Session\Middleware\AuthenticateSession::class,
             \App\Http\Middleware\EnsureAccountIsActive::class,
+            \App\Http\Middleware\EnsurePasswordHasBeenChanged::class,
             \App\Http\Middleware\EnsureTenantLandlordIsActive::class,
         ]);
 

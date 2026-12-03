@@ -38,11 +38,30 @@ class UserSeeder extends Seeder
         // Only on the one run that actually creates this row — a seed
         // re-run against an existing admin (firstOrCreate found it, didn't
         // insert) must never re-send this, since the plaintext password it
-        // quotes is only ever correct at creation time. Never during tests
-        // either, for the same reason the forced-password-change flag
-        // above is skipped there.
-        if ($admin->wasRecentlyCreated && ! app()->environment('testing')) {
-            Mail::to($admin->email)->send(new AdminWelcomeMail($admin->email, $temporaryPassword));
+        // quotes is only ever correct at creation time.
+        //
+        // Deliberately NOT gated on `!app()->environment('testing')` alone
+        // — that only protects phpunit runs. A disposable verification seed
+        // (e.g. `APP_ENV=production php artisan db:seed` against a
+        // throwaway database to check migrations/seeders behave correctly
+        // in a production-like environment) is not "testing" either, so
+        // that guard alone previously still sent a real email to a real
+        // inbox with a real password during what was meant to be a safe,
+        // disposable check. Sending real mail now requires a second,
+        // explicit opt-in that a genuine production bootstrap sets on
+        // purpose — no environment name alone can trigger it. The
+        // password is always written to the console instead, which is
+        // all a real first-deploy operator needs.
+        if ($admin->wasRecentlyCreated) {
+            if ($this->command) {
+                $this->command->getOutput()->writeln(
+                    "<comment>Admin account created — temporary password: {$temporaryPassword}</comment>"
+                );
+            }
+
+            if (! app()->environment('testing') && config('app.send_admin_welcome_email')) {
+                Mail::to($admin->email)->send(new AdminWelcomeMail($admin->email, $temporaryPassword));
+            }
         }
 
         // Demo landlord only — phpunit.xml forces APP_ENV=testing for every

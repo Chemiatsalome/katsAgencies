@@ -8,6 +8,14 @@ Route::middleware('guest')->group(function () {
     Volt::route('register', 'pages.auth.register')
         ->name('register');
 
+    // Same address-autocomplete endpoint the authenticated "manage.*" group
+    // uses for properties, just reachable pre-login for the registration
+    // form's own location field. Throttled tighter than the authenticated
+    // route (10/min vs 30/min) since there's no account yet to rate-limit by.
+    Route::get('register/geocoding/autocomplete', [\App\Http\Controllers\GeocodingController::class, 'autocomplete'])
+        ->middleware('throttle:10,1')
+        ->name('register.geocoding.autocomplete');
+
     Volt::route('login', 'pages.auth.login')
         ->name('login');
 

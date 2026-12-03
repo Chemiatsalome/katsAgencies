@@ -5,6 +5,27 @@ use Illuminate\Support\Facades\Route;
 
 Route::view('/', 'welcome')->name('home');
 
+// Publicly accessible (no auth) — a landlord must be able to open these
+// from the registration page's and the Add Property wizard's own
+// acceptance checkboxes before they've necessarily done anything else on
+// the platform that session.
+Route::get('terms/property-listing', function () {
+    return view('legal.document', [
+        'title' => 'Terms and Conditions',
+        'document' => \App\Models\LegalDocument::current(\App\Models\LegalDocument::TYPE_TERMS),
+    ]);
+})->name('terms.property-listing');
+
+// No Privacy Policy content exists yet (see the final report) — this
+// route exists so every link to it resolves to a real, honest "not yet
+// published" page instead of a 404, not to stand in as the policy itself.
+Route::get('privacy-policy', function () {
+    return view('legal.document', [
+        'title' => 'Privacy Policy',
+        'document' => \App\Models\LegalDocument::current(\App\Models\LegalDocument::TYPE_PRIVACY_POLICY),
+    ]);
+})->name('privacy-policy');
+
 Route::get('dashboard', function () {
     $user = Auth::user();
 
@@ -77,8 +98,6 @@ Route::middleware(['auth', 'role:admin'])->prefix('admin')->name('admin.')->grou
 
     Route::get('payments', \App\Livewire\Admin\Payments\Index::class)->name('payments.index');
 
-    Route::get('disbursements', \App\Livewire\Admin\Disbursements\Index::class)->name('disbursements.index');
-    Route::get('disbursements/{landlord}', \App\Livewire\Admin\Disbursements\Show::class)->name('disbursements.show');
     Route::get('sms-wallets', \App\Livewire\Admin\SmsWallets\Index::class)->name('sms-wallets.index');
     Route::get('support-tickets', \App\Livewire\Admin\SupportTickets\Index::class)->name('support-tickets.index');
 
@@ -86,12 +105,23 @@ Route::middleware(['auth', 'role:admin'])->prefix('admin')->name('admin.')->grou
     Route::get('permissions', \App\Livewire\Admin\Permissions\Index::class)->name('permissions.index');
     Route::get('settings', \App\Livewire\Admin\Settings\Index::class)->name('settings.index');
     Route::get('audit-logs', \App\Livewire\Admin\AuditLogs\Index::class)->name('audit-logs.index');
+
+    // Phase 2 — Communication Centre and Subscription Management.
+    Route::get('announcements', \App\Livewire\Admin\Announcements\Index::class)->name('announcements.index');
+    Route::get('announcements/{announcement}', \App\Livewire\Admin\Announcements\Show::class)->name('announcements.show');
+    Route::get('subscriptions', \App\Livewire\Admin\Subscriptions\Index::class)->name('subscriptions.index');
 });
 
 Route::middleware(['auth', 'role:landlord'])->prefix('landlord')->name('landlord.')->group(function () {
     Route::get('dashboard', \App\Livewire\Landlord\Dashboard::class)->name('dashboard');
-    Route::get('payouts', \App\Livewire\Landlord\Payouts\Index::class)->name('payouts.index')->middleware('collection.confirmed');
     Route::get('sms-wallet', \App\Livewire\Landlord\SmsWallet::class)->name('sms-wallet.index')->middleware('collection.confirmed');
+
+    // Phase 2 — never gated behind feature.allowed or collection.confirmed:
+    // a landlord must always be able to reach their own subscription page,
+    // even while fully restricted (see FeatureEntitlementService's "never
+    // restricted" essentials: subscription renewal is one of them).
+    Route::get('subscription', \App\Livewire\Landlord\Subscription\Index::class)->name('subscription.index');
+    Route::get('announcements', \App\Livewire\Landlord\Announcements\Index::class)->name('announcements.index');
 });
 
 Route::middleware(['auth', 'role:manager'])->prefix('manager')->name('manager.')->group(function () {
@@ -109,8 +139,8 @@ Route::middleware(['auth', 'role:landlord|manager'])->prefix('manage')->name('ma
     // actually waits for it.
     Route::middleware('collection.confirmed')->group(function () {
         Route::get('properties', \App\Livewire\Properties\Index::class)->name('properties.index');
-        Route::get('properties/create', \App\Livewire\Properties\Wizard::class)->name('properties.create');
-        Route::get('properties/import', \App\Livewire\Properties\Import::class)->name('properties.import');
+        Route::get('properties/create', \App\Livewire\Properties\Wizard::class)->name('properties.create')->middleware('feature.allowed:properties.add');
+        Route::get('properties/import', \App\Livewire\Properties\Import::class)->name('properties.import')->middleware('feature.allowed:properties.add');
         Route::get('properties/{property}', \App\Livewire\Properties\Show::class)->name('properties.show');
         Route::get('properties/{property}/edit', \App\Livewire\Properties\Form::class)->name('properties.edit');
 
@@ -135,13 +165,13 @@ Route::middleware(['auth', 'role:landlord|manager'])->prefix('manage')->name('ma
 
     // Tenancy
     Route::get('tenants', \App\Livewire\Tenants\Index::class)->name('tenants.index');
-    Route::get('tenants/import', \App\Livewire\Tenants\Import::class)->name('tenants.import');
-    Route::get('tenants/create', \App\Livewire\Tenants\Form::class)->name('tenants.create');
+    Route::get('tenants/import', \App\Livewire\Tenants\Import::class)->name('tenants.import')->middleware('feature.allowed:tenants.onboard');
+    Route::get('tenants/create', \App\Livewire\Tenants\Form::class)->name('tenants.create')->middleware('feature.allowed:tenants.onboard');
     Route::get('tenants/{tenant}', \App\Livewire\Tenants\Show::class)->name('tenants.show');
     Route::get('tenants/{tenant}/edit', \App\Livewire\Tenants\Form::class)->name('tenants.edit');
 
     Route::get('tenancies', \App\Livewire\Tenancies\Index::class)->name('tenancies.index');
-    Route::get('tenancies/create', \App\Livewire\Tenancies\Form::class)->name('tenancies.create');
+    Route::get('tenancies/create', \App\Livewire\Tenancies\Form::class)->name('tenancies.create')->middleware('feature.allowed:tenants.onboard');
     Route::get('tenancies/{tenancy}', \App\Livewire\Tenancies\Show::class)->name('tenancies.show');
 
     // The landlord-facing counterpart to Admin\Payments\Index, scoped to one
@@ -162,7 +192,7 @@ Route::middleware(['auth', 'role:landlord|manager'])->prefix('manage')->name('ma
     Route::get('contract-templates/{template}/edit', \App\Livewire\ContractTemplates\Form::class)->name('contract-templates.edit');
 
     Route::get('tenant-invitations', \App\Livewire\TenantInvitations\Index::class)->name('tenant-invitations.index');
-    Route::get('tenant-invitations/create', \App\Livewire\TenantInvitations\Create::class)->name('tenant-invitations.create');
+    Route::get('tenant-invitations/create', \App\Livewire\TenantInvitations\Create::class)->name('tenant-invitations.create')->middleware('feature.allowed:tenants.onboard');
 
     Route::get('applications', \App\Livewire\Applications\Index::class)->name('applications.index');
     Route::get('applications/create', \App\Livewire\Applications\Form::class)->name('applications.create');
@@ -178,7 +208,8 @@ Route::middleware(['auth', 'role:landlord|manager'])->prefix('manage')->name('ma
         Route::get('arrears', \App\Livewire\Arrears\Index::class)->name('arrears.index');
         Route::get('deposits', \App\Livewire\Deposits\Index::class)->name('deposits.index');
         Route::get('finance/overview', \App\Livewire\Finance\Overview::class)->name('finance.overview');
-        Route::get('reports', \App\Livewire\Reports\Index::class)->name('reports.index');
+        Route::get('payments', \App\Livewire\Landlord\Payments\Index::class)->name('payments.index');
+        Route::get('reports', \App\Livewire\Reports\Index::class)->name('reports.index')->middleware('feature.allowed:reports.advanced');
     });
 
     Route::get('expenses', \App\Livewire\Expenses\Index::class)->name('expenses.index');
@@ -202,7 +233,7 @@ Route::middleware(['auth', 'role:landlord|manager'])->prefix('manage')->name('ma
     Route::get('documents', \App\Livewire\Documents\Index::class)->name('documents.index');
 
     // Analytics
-    Route::get('analytics/performance', \App\Livewire\Analytics\Performance::class)->name('analytics.performance');
+    Route::get('analytics/performance', \App\Livewire\Analytics\Performance::class)->name('analytics.performance')->middleware('feature.allowed:analytics.advanced');
 
     // Address autocomplete (Add/Edit Property) — proxied server-side so the
     // LocationIQ key never reaches the browser. Throttled independently of
@@ -225,6 +256,9 @@ Route::middleware(['auth', 'role:landlord'])->prefix('manage')->name('manage.')-
     Route::get('settings', \App\Livewire\Settings\Index::class)->name('settings.index');
     Route::get('settings/daraja-guide', \App\Livewire\Settings\DarajaGuide::class)->name('settings.daraja-guide');
     Route::get('support', \App\Livewire\Support\Index::class)->name('support.index');
+
+    // Landlord-only, like every other Finance-group page (see PermissionSeeder) — never delegable to a manager.
+    Route::get('tax', \App\Livewire\Tax\Index::class)->name('tax.index');
 
     Route::middleware('collection.confirmed')->group(function () {
         Route::get('managers', \App\Livewire\Managers\Index::class)->name('managers.index');

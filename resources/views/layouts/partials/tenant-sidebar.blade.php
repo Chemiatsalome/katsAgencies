@@ -44,7 +44,7 @@
     class="{{ $mobile ? 'flex w-64 h-full' : 'hidden lg:flex min-h-screen sticky top-0' }} flex-col shrink-0 bg-navy text-white transition-all duration-200"
 >
     <div class="h-16 flex items-center gap-2 px-4 border-b border-white/10">
-        <div class="h-9 w-9 rounded-md bg-gradient-to-br from-navy-light/20 to-white/5 text-gold ring-1 ring-white/15 flex items-center justify-center font-semibold shrink-0 shadow-sm">K</div>
+        <div class="h-9 w-9 rounded-md bg-gold text-navy-dark flex items-center justify-center font-bold shrink-0 shadow-sm">K</div>
         <span x-show="!collapsed" x-cloak class="font-semibold tracking-wide">Kats Agencies</span>
     </div>
 

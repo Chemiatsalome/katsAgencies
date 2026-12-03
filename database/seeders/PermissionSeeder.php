@@ -31,6 +31,7 @@ class PermissionSeeder extends Seeder
             ],
             'System' => [
                 'users.manage', 'permissions.manage', 'settings.manage',
+                'announcements.manage', 'subscriptions.manage',
             ],
             // Granted per-manager (directly to that manager's User record, not
             // via the role) by the landlord when delegating access — see
@@ -90,6 +91,16 @@ class PermissionSeeder extends Seeder
             // the module's "financial access restricted by default" design.
             // This is the sole named carve-out.
             'Finance' => ['finance.view_rent_status'],
+            // Utilities Phase 1: mirrors Maintenance's view/operational/
+            // financially-consequential split. Account supersession and
+            // shared-space membership changes are never delegable at all —
+            // see UtilityAccountPolicy::supersede()/manageSpaces(), which
+            // check hasRole('landlord') directly and never consult any of
+            // these permissions.
+            'Utilities' => [
+                'utilities.view', 'utilities.manage_accounts', 'utilities.review_submissions',
+                'utilities.record_bills', 'utilities.manage_allocations', 'utilities.record_settlements',
+            ],
         ];
     }
 
@@ -119,6 +130,12 @@ class PermissionSeeder extends Seeder
             'properties.create' => 'Add properties',
             'properties.edit' => 'Edit property/unit details',
             'finance.view_rent_status' => 'View rent status (who has paid / is owing)',
+            'utilities.view' => 'View utility accounts and records',
+            'utilities.manage_accounts' => 'Manage utility account and meter information',
+            'utilities.review_submissions' => 'Review tenant-submitted balances and meter readings',
+            'utilities.record_bills' => 'Record water bills and meter readings',
+            'utilities.manage_allocations' => 'Manage water allocations',
+            'utilities.record_settlements' => 'Record water allocation payments',
         ];
     }
 
