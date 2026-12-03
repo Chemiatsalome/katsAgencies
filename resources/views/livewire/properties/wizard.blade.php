@@ -82,6 +82,11 @@
                         <button type="button" wire:click="changeCategory" class="text-xs text-brand-slate hover:text-charcoal">← Change property category</button>
                     @endif
 
+                    {{-- wire:key changes with every step, so Livewire always removes and
+                         re-inserts this whole block rather than patching it in place — that
+                         "freshly added node" is what the global scroll-to-top-of-step observer
+                         (resources/js/app.js) detects, on both Next and Back. --}}
+                    <div wire:key="wizard-step-{{ $step }}" data-wizard-step-top class="scroll-mt-20">
                     <div class="flex items-center gap-2 text-xs font-medium flex-wrap">
                         <span class="px-2 py-1 rounded-full {{ $step >= 1 ? 'bg-navy text-white' : 'bg-gray-100 text-brand-slate' }}">1. Property</span>
                         <span class="text-brand-slate">—</span>
@@ -292,14 +297,19 @@
                                             <select wire:model="groups.{{ $i }}.electricity_arrangement" class="mt-1 block w-full rounded-md border-brand-border">
                                                 <option value="separate_meter">Separate meter</option>
                                                 <option value="shared">Shared</option>
+                                                <option value="landlord_managed">Landlord-managed</option>
                                                 <option value="included">Included in rent</option>
                                             </select>
+                                            <p class="text-xs text-brand-slate mt-1">
+                                                "Shared" and "Landlord-managed" create an account you can finish setting up afterwards, under Utilities — covering just this group's {{ $groupNounLower }}s, not the whole {{ $copy['block_noun_lower'] }}.
+                                            </p>
                                         </div>
                                         <div>
                                             <x-input-label value="Water" />
                                             <select wire:model="groups.{{ $i }}.water_arrangement" class="mt-1 block w-full rounded-md border-brand-border">
                                                 <option value="shared">Shared</option>
                                                 <option value="separate_meter">Separate meter</option>
+                                                <option value="landlord_managed">Landlord-managed</option>
                                                 <option value="included">Included in rent</option>
                                             </select>
                                         </div>
@@ -408,6 +418,8 @@
                                         <th class="text-left px-3 py-2 font-medium">Type</th>
                                         <th class="text-right px-3 py-2 font-medium">Rent (KSh)</th>
                                         <th class="text-right px-3 py-2 font-medium">Deposit (KSh)</th>
+                                        <th class="text-left px-3 py-2 font-medium">Electricity</th>
+                                        <th class="text-left px-3 py-2 font-medium">Water</th>
                                     </tr>
                                 </thead>
                                 <tbody class="divide-y divide-gray-100">
@@ -426,10 +438,40 @@
                                             </td>
                                             <td class="px-3 py-1"><input type="number" step="0.01" wire:model="reviewUnits.{{ $i }}.monthly_rent" class="w-28 rounded-md border-brand-border text-sm text-right"></td>
                                             <td class="px-3 py-1"><input type="number" step="0.01" wire:model="reviewUnits.{{ $i }}.deposit_amount" class="w-28 rounded-md border-brand-border text-sm text-right"></td>
+                                            <td class="px-3 py-1">
+                                                <select wire:model="reviewUnits.{{ $i }}.electricity_arrangement" class="rounded-md border-brand-border text-sm">
+                                                    @foreach (\App\Livewire\Properties\Wizard::UTILITY_ARRANGEMENT_LABELS as $value => $label)
+                                                        <option value="{{ $value }}">{{ $label }}</option>
+                                                    @endforeach
+                                                </select>
+                                            </td>
+                                            <td class="px-3 py-1">
+                                                <select wire:model="reviewUnits.{{ $i }}.water_arrangement" class="rounded-md border-brand-border text-sm">
+                                                    @foreach (\App\Livewire\Properties\Wizard::UTILITY_ARRANGEMENT_LABELS as $value => $label)
+                                                        <option value="{{ $value }}">{{ $label }}</option>
+                                                    @endforeach
+                                                </select>
+                                            </td>
                                         </tr>
                                     @endforeach
                                 </tbody>
                             </table>
+                        </div>
+
+                        <p class="text-xs text-brand-slate">Listing started {{ $this->listingInitiatedAtForDisplay() }} (Africa/Nairobi).</p>
+
+                        <div class="pt-2">
+                            <label class="flex items-start gap-2 text-sm text-charcoal">
+                                <input wire:model="termsAccepted" type="checkbox" class="mt-0.5 rounded border-brand-border text-gold-dark focus:ring-gold">
+                                <span>
+                                    I confirm that I am the lawful owner of this property or have the necessary authority to list and manage it.
+                                    I have read and agree to the Kats Agencies
+                                    <a href="{{ route('terms.property-listing') }}" target="_blank" rel="noopener" class="text-gold-dark hover:underline">Terms and Conditions</a>
+                                    and acknowledge the
+                                    <a href="{{ route('privacy-policy') }}" target="_blank" rel="noopener" class="text-gold-dark hover:underline">Privacy Policy</a>.
+                                </span>
+                            </label>
+                            <x-input-error :messages="$errors->get('termsAccepted')" class="mt-2" />
                         </div>
 
                         <div class="flex items-center gap-3 pt-2">
@@ -441,6 +483,7 @@
                         </div>
                     </div>
                     @endif
+                    </div>
                 @endif
 
             </div>

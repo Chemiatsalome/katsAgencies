@@ -36,7 +36,7 @@ class PropertyWizardUtilityIntegrationTest extends TestCase
             ->call('goToStep3')
             ->set('groups.0.deposit_mode', 'none')
             ->call('goToStep4')
-            ->call('save')
+            ->set('termsAccepted', true)->call('save')
             ->assertHasNoErrors();
 
         $property = Property::where('name', 'Separate Meter Property')->firstOrFail();
@@ -84,7 +84,7 @@ class PropertyWizardUtilityIntegrationTest extends TestCase
             ->set('groups.0.deposit_mode', 'none')
             ->set('groups.1.deposit_mode', 'none')
             ->call('goToStep4')
-            ->call('save')
+            ->set('termsAccepted', true)->call('save')
             ->assertHasNoErrors();
 
         $property = Property::where('name', 'Shared Meter Mall')->firstOrFail();
@@ -148,7 +148,7 @@ class PropertyWizardUtilityIntegrationTest extends TestCase
             ->set('groups.0.deposit_mode', 'none')
             ->set('groups.1.deposit_mode', 'none')
             ->call('goToStep4')
-            ->call('save')
+            ->set('termsAccepted', true)->call('save')
             ->assertHasNoErrors();
 
         $property = Property::where('name', 'Two Shared Meters Mall')->firstOrFail();
@@ -182,7 +182,7 @@ class PropertyWizardUtilityIntegrationTest extends TestCase
             ->call('goToStep3')
             ->set('groups.0.deposit_mode', 'none')
             ->call('goToStep4')
-            ->call('save')
+            ->set('termsAccepted', true)->call('save')
             ->assertHasNoErrors();
 
         $property = Property::where('name', 'Landlord Managed Property')->firstOrFail();
@@ -214,7 +214,7 @@ class PropertyWizardUtilityIntegrationTest extends TestCase
             ->call('goToStep3')
             ->set('groups.0.deposit_mode', 'none')
             ->call('goToStep4')
-            ->call('save')
+            ->set('termsAccepted', true)->call('save')
             ->assertHasNoErrors();
 
         $property = Property::where('name', 'Included Property')->firstOrFail();
@@ -240,7 +240,7 @@ class PropertyWizardUtilityIntegrationTest extends TestCase
 
         // Landlord changes their mind directly on the review row.
         $component->set('reviewUnits.0.electricity_arrangement', 'separate_meter')
-            ->call('save')
+            ->set('termsAccepted', true)->call('save')
             ->assertHasNoErrors();
 
         $property = Property::where('name', 'Review Edit Property')->firstOrFail();

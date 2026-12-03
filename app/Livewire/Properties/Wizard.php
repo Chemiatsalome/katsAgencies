@@ -4,11 +4,16 @@ namespace App\Livewire\Properties;
 
 use App\Models\House;
 use App\Models\LandlordSetting;
+use App\Models\LegalDocument;
 use App\Models\Property;
+use App\Models\TermsAcceptance;
 use App\Models\User;
 use App\Services\PropertyProvisioningService;
+use App\Services\PropertyUtilityProvisioningService;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Layout;
 use Livewire\Component;
 use Livewire\WithFileUploads;
@@ -31,6 +36,25 @@ use Livewire\WithFileUploads;
 class Wizard extends Component
 {
     use WithFileUploads;
+
+    /**
+     * The wizard's own 4-way choice per rentable-space group — one more
+     * than House.electricity_arrangement/water_arrangement's 3-value DB
+     * enum ever supports (see mapToHouseArrangement()). 'separate_meter'/
+     * 'shared'/'included' keep their existing House-column spelling exactly
+     * so nothing already relying on those values changes; 'landlord_managed'
+     * is new (Utilities Phase 2) and never reaches the House row at all —
+     * it only ever produces a UtilityAccount, via
+     * PropertyUtilityProvisioningService.
+     */
+    public const UTILITY_ARRANGEMENTS = ['separate_meter', 'shared', 'landlord_managed', 'included'];
+
+    public const UTILITY_ARRANGEMENT_LABELS = [
+        'separate_meter' => 'Individual meter',
+        'shared' => 'Shared meter',
+        'landlord_managed' => 'Landlord-managed',
+        'included' => 'Included in rent',
+    ];
 
     public int $step = 1;
 
@@ -85,12 +109,34 @@ class Wizard extends Component
 
     public bool $submitting = false;
 
+    /** Accepted once, at the Review step, as a property-specific ownership/authority claim — never carried over from registration's own general Terms acceptance. */
+    public bool $termsAccepted = false;
+
+    /**
+     * The published Terms version shown to the landlord when the wizard was
+     * opened — re-checked against the currently-published version at save()
+     * time so a document republished mid-wizard forces re-review rather than
+     * silently recording acceptance of a version never actually shown here.
+     */
+    public ?int $termsDocumentId = null;
+
+    /**
+     * Section 3's "Property Listing Initiation Date" — server-generated the
+     * moment this listing workflow starts, stored as a plain ISO string
+     * (Livewire properties must stay serializable) and never re-derived
+     * later, so it survives unchanged across every step and a page refresh.
+     * Deliberately distinct from the Terms document's own effective_date.
+     */
+    public string $listingInitiatedAt = '';
+
     public function mount(): void
     {
         $this->authorize('create', Property::class);
 
         $this->landlord_id = Auth::user()->hasRole('admin') ? null : Auth::user()->landlordId();
         $this->groups = [$this->blankGroup()];
+        $this->listingInitiatedAt = now()->toIso8601String();
+        $this->termsDocumentId = LegalDocument::current(LegalDocument::TYPE_TERMS)?->id;
 
         // A convenience starting point, not an assumption — the landlord's
         // own registered address, which is often but not always where a
@@ -102,6 +148,14 @@ class Wizard extends Component
             $this->latitude = $lat !== null ? (float) $lat : null;
             $this->longitude = $lon !== null ? (float) $lon : null;
         }
+    }
+
+    /** Africa/Nairobi display of the listing initiation date — see $listingInitiatedAt's own docblock for why it's stored, server-side, as a plain ISO string. */
+    public function listingInitiatedAtForDisplay(): string
+    {
+        return \Illuminate\Support\Carbon::parse($this->listingInitiatedAt)
+            ->timezone(config('legal.display_timezone', 'Africa/Nairobi'))
+            ->format('j M Y, H:i');
     }
 
     /**
@@ -322,8 +376,8 @@ class Wizard extends Component
             'groups.*.count' => ['required', 'integer', 'min:1', 'max:50'],
             'groups.*.starting_number' => ['required', 'string', 'max:50'],
             'groups.*.monthly_rent' => ['required', 'numeric', 'min:0'],
-            'groups.*.electricity_arrangement' => ['required', Rule::in(['shared', 'separate_meter', 'included'])],
-            'groups.*.water_arrangement' => ['required', Rule::in(['shared', 'separate_meter', 'included'])],
+            'groups.*.electricity_arrangement' => ['required', Rule::in(self::UTILITY_ARRANGEMENTS)],
+            'groups.*.water_arrangement' => ['required', Rule::in(self::UTILITY_ARRANGEMENTS)],
         ];
     }
 
@@ -430,6 +484,12 @@ class Wizard extends Component
         return $letters;
     }
 
+    /** 'landlord_managed' has no House-column equivalent — from the house's own simple perspective it's the same "nothing separate to track here" as plain 'included'; the richer distinction lives only on the UtilityAccount PropertyUtilityProvisioningService creates for it. */
+    private function mapToHouseArrangement(string $wizardValue): string
+    {
+        return $wizardValue === 'landlord_managed' ? 'included' : $wizardValue;
+    }
+
     public function save(): void
     {
         if ($this->submitting) {
@@ -438,16 +498,52 @@ class Wizard extends Component
 
         $this->submitting = true;
 
-        $this->validate([
-            'reviewUnits' => ['required', 'array', 'min:1'],
-            'reviewUnits.*.house_number' => ['required', 'string', 'max:255'],
-            'reviewUnits.*.type' => ['required', Rule::in(House::TYPES)],
-            'reviewUnits.*.bedrooms' => ['nullable', 'integer', 'min:0', 'max:20'],
-            'reviewUnits.*.monthly_rent' => ['required', 'numeric', 'min:0'],
-            'reviewUnits.*.deposit_amount' => ['required', 'numeric', 'min:0'],
-            'reviewUnits.*.electricity_arrangement' => ['required', Rule::in(['shared', 'separate_meter', 'included'])],
-            'reviewUnits.*.water_arrangement' => ['required', Rule::in(['shared', 'separate_meter', 'included'])],
-        ]);
+        // A thrown ValidationException (e.g. the terms checkbox left
+        // unticked) must never leave $submitting stuck true — every other
+        // failure path below explicitly resets it before returning, but
+        // validate() fails by throwing, not returning, so without this the
+        // very next save() call hits the guard above and silently does
+        // nothing: checking the box and clicking Save again looks like a
+        // dead button.
+        try {
+            $this->validate([
+                'reviewUnits' => ['required', 'array', 'min:1'],
+                'reviewUnits.*.house_number' => ['required', 'string', 'max:255'],
+                'reviewUnits.*.type' => ['required', Rule::in(House::TYPES)],
+                'reviewUnits.*.bedrooms' => ['nullable', 'integer', 'min:0', 'max:20'],
+                'reviewUnits.*.monthly_rent' => ['required', 'numeric', 'min:0'],
+                'reviewUnits.*.deposit_amount' => ['required', 'numeric', 'min:0'],
+                'reviewUnits.*.electricity_arrangement' => ['required', Rule::in(self::UTILITY_ARRANGEMENTS)],
+                'reviewUnits.*.water_arrangement' => ['required', Rule::in(self::UTILITY_ARRANGEMENTS)],
+                'termsAccepted' => ['accepted'],
+            ]);
+        } catch (ValidationException $e) {
+            $this->submitting = false;
+
+            throw $e;
+        }
+
+        $currentTerms = LegalDocument::current(LegalDocument::TYPE_TERMS);
+
+        if (! $currentTerms) {
+            $this->addError('termsAccepted', 'The Terms and Conditions are not currently available. Please try again shortly.');
+            $this->submitting = false;
+
+            return;
+        }
+
+        // The document shown when this wizard was opened must be the exact
+        // one being recorded as accepted — if it was republished mid-wizard,
+        // force a fresh review rather than silently recording acceptance of
+        // a version this landlord never actually saw.
+        if ($currentTerms->id !== $this->termsDocumentId) {
+            $this->termsDocumentId = $currentTerms->id;
+            $this->termsAccepted = false;
+            $this->addError('termsAccepted', 'The Terms and Conditions have been updated since you started. Please review and accept them again.');
+            $this->submitting = false;
+
+            return;
+        }
 
         $duplicates = collect($this->reviewUnits)
             ->groupBy('block_index')
@@ -469,21 +565,61 @@ class Wizard extends Component
 
         $photoPath = $this->photo?->store('property-photos', 'public');
 
-        $property = app(PropertyProvisioningService::class)->provision(
-            [
-                'landlord_id' => $this->landlord_id,
-                'name' => $this->name,
-                'type' => $this->type,
-                'address' => $this->address ?: null,
-                'latitude' => $this->latitude,
-                'longitude' => $this->longitude,
-                'photo_path' => $photoPath,
-            ],
-            $this->layout,
-            $this->block_count,
-            $this->reviewUnits,
-            $this->layout === 'blocks' ? $this->blockLabels() : [],
-        );
+        // PropertyProvisioningService only ever learns the 3 House-column
+        // values it already knew about — 'landlord_managed' is a wizard/
+        // Utilities-only concept, mapped away here so that service and the
+        // House schema it writes to stay completely untouched.
+        $houseReviewUnits = array_map(function (array $unit) {
+            $unit['electricity_arrangement'] = $this->mapToHouseArrangement($unit['electricity_arrangement']);
+            $unit['water_arrangement'] = $this->mapToHouseArrangement($unit['water_arrangement']);
+
+            return $unit;
+        }, $this->reviewUnits);
+
+        // A property and its property-listing Terms acceptance must succeed
+        // or fail together — never a property with no acceptance record, or
+        // an acceptance recorded against a property that was never created.
+        $property = DB::transaction(function () use ($houseReviewUnits, $photoPath, $currentTerms) {
+            $property = app(PropertyProvisioningService::class)->provision(
+                [
+                    'landlord_id' => $this->landlord_id,
+                    'name' => $this->name,
+                    'type' => $this->type,
+                    'address' => $this->address ?: null,
+                    'latitude' => $this->latitude,
+                    'longitude' => $this->longitude,
+                    'photo_path' => $photoPath,
+                ],
+                $this->layout,
+                $this->block_count,
+                $houseReviewUnits,
+                $this->layout === 'blocks' ? $this->blockLabels() : [],
+            );
+
+            // Uses the original (unmapped) reviewUnits — this is the only
+            // place the true 'landlord_managed' choice, and which houses
+            // still count as 'shared' after any per-row review edits,
+            // survives to.
+            app(PropertyUtilityProvisioningService::class)->provisionFromReviewUnits(
+                $property,
+                $this->reviewUnits,
+                Auth::id(),
+            );
+
+            TermsAcceptance::create([
+                'user_id' => Auth::id(),
+                'legal_document_id' => $currentTerms->id,
+                'context' => TermsAcceptance::CONTEXT_PROPERTY_LISTING,
+                'property_id' => $property->id,
+                'listing_initiated_at' => $this->listingInitiatedAt,
+                'version' => $currentTerms->version,
+                'accepted_at' => now(),
+                'ip_address' => request()->ip(),
+                'user_agent' => request()->userAgent(),
+            ]);
+
+            return $property;
+        });
 
         // The "just onboarded" signal travels as a query param on the
         // destination URL, not a session flash — Livewire's component

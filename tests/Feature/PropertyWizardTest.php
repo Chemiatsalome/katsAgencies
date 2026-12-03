@@ -139,7 +139,7 @@ class PropertyWizardTest extends TestCase
             ->set('groups.0.deposit_mode', 'none')
             ->set('groups.1.deposit_mode', 'none')
             ->call('goToStep4')
-            ->call('save')
+            ->set('termsAccepted', true)->call('save')
             ->assertHasNoErrors();
 
         $property = Property::where('name', 'Riverside Mixed Development')->firstOrFail();
@@ -243,7 +243,7 @@ class PropertyWizardTest extends TestCase
                 ->call('goToStep3')
                 ->set('groups.0.deposit_mode', 'none')
                 ->call('goToStep4')
-                ->call('save')
+                ->set('termsAccepted', true)->call('save')
                 ->assertHasNoErrors();
 
             $property = Property::where('name', $propertyName)->firstOrFail();
@@ -324,7 +324,7 @@ class PropertyWizardTest extends TestCase
             ->call('goToStep3')
             ->set('groups.0.deposit_mode', 'none')
             ->call('goToStep4')
-            ->call('save')
+            ->set('termsAccepted', true)->call('save')
             ->assertHasNoErrors();
 
         $property = Property::where('name', 'Greenview Mall')->firstOrFail();
@@ -424,7 +424,7 @@ class PropertyWizardTest extends TestCase
             ->call('goToStep3')
             ->set('groups.0.deposit_mode', 'months')
             ->call('goToStep4')
-            ->call('save')
+            ->set('termsAccepted', true)->call('save')
             ->assertHasNoErrors();
 
         $property = Property::where('name', 'Solo Maisonette')->firstOrFail();
@@ -452,7 +452,7 @@ class PropertyWizardTest extends TestCase
             ->set('groups.0.deposit_mode', 'months')
             ->call('goToStep4')
             ->assertCount('reviewUnits', 5)
-            ->call('save')
+            ->set('termsAccepted', true)->call('save')
             ->assertHasNoErrors();
 
         $property = Property::where('name', 'Five Villas')->firstOrFail()->load('blocks.houses');
@@ -488,7 +488,7 @@ class PropertyWizardTest extends TestCase
             ->set('groups.1.deposit_custom_amount', '50000')
             ->call('goToStep4')
             ->assertCount('reviewUnits', 16)
-            ->call('save')
+            ->set('termsAccepted', true)->call('save')
             ->assertHasNoErrors();
 
         $property = Property::where('name', 'Multi Block Apartments')->firstOrFail()->load('blocks.houses');
@@ -515,7 +515,7 @@ class PropertyWizardTest extends TestCase
             ->call('goToStep3')
             ->set('groups.0.deposit_mode', 'none')
             ->call('goToStep4')
-            ->call('save')
+            ->set('termsAccepted', true)->call('save')
             ->assertHasNoErrors();
 
         $house = Property::where('name', 'Deposit None')->firstOrFail()->houses->first();
@@ -532,7 +532,7 @@ class PropertyWizardTest extends TestCase
             ->set('groups.0.deposit_mode', 'months')
             ->set('groups.0.deposit_months', 1)
             ->call('goToStep4')
-            ->call('save')
+            ->set('termsAccepted', true)->call('save')
             ->assertHasNoErrors();
 
         $house = Property::where('name', 'Deposit One Month')->firstOrFail()->houses->first();
@@ -549,7 +549,7 @@ class PropertyWizardTest extends TestCase
             ->set('groups.0.deposit_mode', 'months')
             ->set('groups.0.deposit_months', 3)
             ->call('goToStep4')
-            ->call('save')
+            ->set('termsAccepted', true)->call('save')
             ->assertHasNoErrors();
 
         $house = Property::where('name', 'Deposit Three Months')->firstOrFail()->houses->first();
@@ -567,7 +567,7 @@ class PropertyWizardTest extends TestCase
             ->set('groups.0.deposit_custom_amount', '10000')
             ->set('groups.0.deposit_note', 'Balance due within 30 days')
             ->call('goToStep4')
-            ->call('save')
+            ->set('termsAccepted', true)->call('save')
             ->assertHasNoErrors();
 
         $house = Property::where('name', 'Deposit Custom Note')->firstOrFail()->houses->first();
@@ -585,7 +585,7 @@ class PropertyWizardTest extends TestCase
             ->set('groups.0.deposit_mode', 'custom')
             ->set('groups.0.deposit_custom_amount', '75000')
             ->call('goToStep4')
-            ->call('save')
+            ->set('termsAccepted', true)->call('save')
             ->assertHasNoErrors();
 
         $house = Property::where('name', 'Deposit Custom')->firstOrFail()->houses->first();
@@ -607,7 +607,7 @@ class PropertyWizardTest extends TestCase
             ->call('goToStep3')
             ->set('groups.0.deposit_mode', 'months')
             ->call('goToStep4')
-            ->call('save')
+            ->set('termsAccepted', true)->call('save')
             ->assertHasNoErrors();
 
         $this->assertSame($depositPaymentsBefore, DepositPayment::count(), 'Property onboarding must never create a DepositPayment.');
@@ -626,7 +626,7 @@ class PropertyWizardTest extends TestCase
             ->call('goToStep3')
             ->set('groups.0.deposit_mode', 'none')
             ->call('goToStep4')
-            ->call('save')
+            ->set('termsAccepted', true)->call('save')
             ->assertHasNoErrors();
 
         $houses = Property::where('name', 'Always Vacant')->firstOrFail()->houses;
@@ -647,7 +647,7 @@ class PropertyWizardTest extends TestCase
         $component->set('groups.1.block_index', 0)->assertSet('groups.1.starting_number', '4');
         $component->set('groups.1.unit_type', 'studio')->set('groups.1.count', 2)->set('groups.1.monthly_rent', '9000');
 
-        $component->call('goToStep3')->set('groups.0.deposit_mode', 'none')->set('groups.1.deposit_mode', 'none')->call('goToStep4')->call('save')->assertHasNoErrors();
+        $component->call('goToStep3')->set('groups.0.deposit_mode', 'none')->set('groups.1.deposit_mode', 'none')->call('goToStep4')->set('termsAccepted', true)->call('save')->assertHasNoErrors();
 
         $numbers = Property::where('name', 'Unique Numbers')->firstOrFail()->houses->pluck('house_number');
         $this->assertSame($numbers->count(), $numbers->unique()->count(), 'House numbers within one block must be unique.');
@@ -661,7 +661,7 @@ class PropertyWizardTest extends TestCase
         $component = $this->completeStep1(overrides: ['name' => 'Skip Tenants']);
         $component->set('groups.0.unit_type', 'house')->set('groups.0.monthly_rent', '20000')
             ->call('goToStep3')->set('groups.0.deposit_mode', 'none')
-            ->call('goToStep4')->call('save');
+            ->call('goToStep4')->set('termsAccepted', true)->call('save');
 
         $property = Property::where('name', 'Skip Tenants')->firstOrFail();
 
@@ -682,7 +682,7 @@ class PropertyWizardTest extends TestCase
         $component = $this->completeStep1(overrides: ['name' => 'Add Tenant Now']);
         $component->set('groups.0.unit_type', 'house')->set('groups.0.monthly_rent', '20000')
             ->call('goToStep3')->set('groups.0.deposit_mode', 'none')
-            ->call('goToStep4')->call('save');
+            ->call('goToStep4')->set('termsAccepted', true)->call('save');
 
         $property = Property::where('name', 'Add Tenant Now')->firstOrFail();
         $house = $property->houses->first();
@@ -699,12 +699,85 @@ class PropertyWizardTest extends TestCase
         $component = $this->completeStep1(overrides: ['name' => 'Invite Tenant']);
         $component->set('groups.0.unit_type', 'house')->set('groups.0.monthly_rent', '20000')
             ->call('goToStep3')->set('groups.0.deposit_mode', 'none')
-            ->call('goToStep4')->call('save');
+            ->call('goToStep4')->set('termsAccepted', true)->call('save');
 
         $property = Property::where('name', 'Invite Tenant')->firstOrFail();
 
         $response = $this->actingAs($landlord)->get(route('manage.properties.show', ['property' => $property, 'onboarded' => 1]));
         $response->assertSee(route('manage.tenant-invitations.create'), false);
+    }
+
+    /**
+     * Live bug report: saving without ticking the terms checkbox correctly
+     * showed "must be accepted", but ticking the box and clicking Save
+     * again did nothing at all. validate() fails by *throwing*, not
+     * returning, so the $submitting guard set just before it was never
+     * reset back to false — the next save() call hit that stuck guard and
+     * silently no-op'd, with no visible error either.
+     */
+    public function test_saving_again_after_a_validation_failure_actually_saves_instead_of_silently_doing_nothing(): void
+    {
+        $this->seed();
+
+        $component = $this->completeStep1(overrides: ['name' => 'Retry After Validation Failure']);
+        $component->set('groups.0.unit_type', 'house')->set('groups.0.monthly_rent', '20000')
+            ->call('goToStep3')->set('groups.0.deposit_mode', 'none')
+            ->call('goToStep4');
+
+        // First attempt: terms left unticked — must fail validation, not
+        // silently succeed or hang.
+        $component->set('termsAccepted', false)->call('save')
+            ->assertHasErrors('termsAccepted');
+
+        $this->assertDatabaseMissing('properties', ['name' => 'Retry After Validation Failure']);
+
+        // Second attempt on the SAME component instance, after fixing the
+        // one thing that failed — must actually go through this time.
+        $component->set('termsAccepted', true)->call('save')
+            ->assertHasNoErrors();
+
+        $this->assertDatabaseHas('properties', ['name' => 'Retry After Validation Failure']);
+    }
+
+    /**
+     * UX correction: switching steps left the page scrolled to wherever it
+     * was on the previous (often longer) step, with no indication anything
+     * changed. The fix is a wire:key on the step content that changes with
+     * $step — so Livewire always removes and re-inserts that block rather
+     * than patching it in place — plus a [data-wizard-step-top] marker the
+     * global scroll observer (resources/js/app.js) watches for. This pins
+     * the key actually changing on every Next/Back; the scroll itself is a
+     * browser behaviour no PHP test can observe.
+     */
+    public function test_each_step_renders_a_distinct_scroll_marker_key_so_the_global_observer_fires_on_every_transition(): void
+    {
+        $this->seed();
+        $landlord = User::role('landlord')->firstOrFail();
+
+        // completeStep1()'s own default $component never calls
+        // chooseCategory() first, so the category-picker screen (which has
+        // no wire:key marker at all) renders instead of the wizard steps —
+        // harmless for every other test here since they only assert on
+        // component state/database rows, but this test checks rendered
+        // markup, so it needs the real, full navigation path.
+        $component = Livewire::actingAs($landlord)->test(Wizard::class)
+            ->call('chooseCategory', 'residential');
+        $component = $this->completeStep1($component);
+        $component->assertSeeHtml('wire:key="wizard-step-2"');
+        $component->assertDontSeeHtml('wire:key="wizard-step-1"');
+
+        $component->set('groups.0.unit_type', 'house')->set('groups.0.monthly_rent', '20000')
+            ->call('goToStep3');
+        $component->assertSeeHtml('wire:key="wizard-step-3"');
+        $component->assertDontSeeHtml('wire:key="wizard-step-2"');
+
+        $component->set('groups.0.deposit_mode', 'none')->call('goToStep4');
+        $component->assertSeeHtml('wire:key="wizard-step-4"');
+        $component->assertDontSeeHtml('wire:key="wizard-step-3"');
+
+        $component->call('backToStep', 2);
+        $component->assertSeeHtml('wire:key="wizard-step-2"');
+        $component->assertDontSeeHtml('wire:key="wizard-step-4"');
     }
 
     public function test_duplicate_submission_does_not_duplicate_property_records(): void
@@ -720,8 +793,8 @@ class PropertyWizardTest extends TestCase
 
         // Simulate a double-click: call save() twice on the same mounted
         // component instance without a fresh page load in between.
-        $component->call('save');
-        $component->call('save');
+        $component->set('termsAccepted', true)->call('save');
+        $component->set('termsAccepted', true)->call('save');
 
         $this->assertSame($countBefore + 1, Property::count());
     }
