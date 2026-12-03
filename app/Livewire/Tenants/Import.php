@@ -6,6 +6,8 @@ use App\Models\House;
 use App\Models\Property;
 use App\Models\Tenant;
 use App\Models\TenantInvitation;
+use App\Rules\ValidPhoneNumber;
+use App\Services\MpesaService;
 use App\Services\TenancyProvisioningService;
 use Illuminate\Support\Facades\Auth;
 use Livewire\Attributes\Layout;
@@ -91,6 +93,23 @@ class Import extends Component
                 continue;
             }
 
+            // Phase 10: a CSV row's phone had no format check at all before
+            // this — reusing the exact rule Tenant\Profile/Tenants\Form
+            // validate against, called directly since this is a plain
+            // array build, not a Livewire property being validated.
+            $phoneIsValid = true;
+            (new ValidPhoneNumber('KE'))->validate('phone', $phone, function () use (&$phoneIsValid) {
+                $phoneIsValid = false;
+            });
+
+            if (! $phoneIsValid) {
+                $row['bucket'] = 'invalid';
+                $row['reason'] = "Phone \"{$phone}\" is not a valid Kenyan phone number.";
+                $rows[] = $row;
+
+                continue;
+            }
+
             if ($moveInDate !== '') {
                 try {
                     $parsedMoveInDate = \Illuminate\Support\Carbon::parse($moveInDate);
@@ -129,8 +148,20 @@ class Import extends Component
                 continue;
             }
 
-            $fileKey = strtolower($phone).'|'.$house->id;
-            $alreadyActiveTenancy = Tenant::where('phone', $phone)
+            // Phase 10: keyed on the normalized form, not the raw string —
+            // two rows (or a row and an existing record) with the same
+            // real number in different formats (0712345678 vs
+            // +254712345678 vs 254712345678 vs bare 712345678) must match
+            // as duplicates. equivalentRawPhoneFormats() covers every
+            // format tenants.phone has ever actually been stored in,
+            // without normalizing (and so full-scanning) every existing
+            // row — this is a plain indexed whereIn() on a handful of
+            // literal values instead.
+            $normalizedPhone = app(MpesaService::class)->normalizePhone($phone);
+            $phoneVariants = app(MpesaService::class)->equivalentRawPhoneFormats($normalizedPhone);
+
+            $fileKey = $normalizedPhone.'|'.$house->id;
+            $alreadyActiveTenancy = Tenant::whereIn('phone', $phoneVariants)
                 ->whereHas('tenancies', fn ($q) => $q->where('house_id', $house->id)->active())
                 ->exists();
 
@@ -174,7 +205,9 @@ class Import extends Component
                 continue;
             }
 
-            $existingTenant = Tenant::where('phone', $row['phone'])->first();
+            // Same format-tolerant matching as preview()'s duplicate check.
+            $normalizedPhone = app(MpesaService::class)->normalizePhone($row['phone']);
+            $existingTenant = Tenant::whereIn('phone', app(MpesaService::class)->equivalentRawPhoneFormats($normalizedPhone))->first();
             $house = House::find($row['house_id']);
 
             if (! $house || $house->status !== 'vacant') {

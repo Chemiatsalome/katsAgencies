@@ -7,8 +7,11 @@ use App\Models\Block;
 use App\Models\House;
 use App\Models\LandlordSetting;
 use App\Models\Property;
+use App\Models\Tenancy;
 use App\Models\Tenant;
 use App\Models\TenantInvitation;
+use App\Services\InvitationCommunicationService;
+use App\Services\NotificationService;
 use Illuminate\Support\Facades\Auth;
 use Livewire\Attributes\Layout;
 use Livewire\Component;
@@ -29,6 +32,8 @@ class Create extends Component
     public ?int $existing_tenant_id = null;
 
     public bool $acknowledgeReturningTenant = false;
+
+    public string $tenantSearch = '';
 
     public string $monthly_rent = '';
 
@@ -51,6 +56,8 @@ class Create extends Component
     public string $tenant_email = '';
 
     public ?TenantInvitation $invitation = null;
+
+    public ?string $dispatchResult = null;
 
     public function mount(): void
     {
@@ -103,14 +110,91 @@ class Create extends Component
         $this->acknowledgeReturningTenant = false;
     }
 
-    /** Any tenancy this tenant has ever had, active or ended — flagged so the landlord gets a chance to confirm this is intentional (e.g. re-inviting someone whose previous tenancy already ended) rather than a duplicate pick. */
+    /** Picks a tenantSearchResults() match without the landlord needing to copy an id by hand. */
+    public function selectSearchedTenant(int $tenantId): void
+    {
+        $this->existing_tenant_id = $tenantId;
+        $this->tenantSearch = '';
+        $this->updatedExistingTenantId();
+    }
+
+    /**
+     * Same deliberate, specific-criterion lookup as
+     * Tenancies\Form::tenantSearchResults() — see that method's own
+     * docblock. availableTenants() below defaults to this landlord's own
+     * tenants; this is the only way to reach a genuinely cross-landlord
+     * returning tenant, and only with a near-complete phone number or an
+     * exact email, never a browseable directory.
+     *
+     * @return \Illuminate\Support\Collection<int, Tenant>
+     */
+    private function tenantSearchResults(): \Illuminate\Support\Collection
+    {
+        $term = trim($this->tenantSearch);
+
+        if ($term === '') {
+            return collect();
+        }
+
+        $query = Tenant::query()->select(['id', 'name', 'phone']);
+
+        if (str_contains($term, '@')) {
+            if (! filter_var($term, FILTER_VALIDATE_EMAIL)) {
+                return collect();
+            }
+
+            $query->where('email', $term);
+        } else {
+            $digits = preg_replace('/\D+/', '', $term);
+
+            if (strlen($digits) < 9) {
+                return collect();
+            }
+
+            $query->where('phone', 'like', '%'.$digits.'%');
+        }
+
+        return $query->orderBy('name')->limit(5)->get();
+    }
+
+    /** Same shape as Tenancies\Form::availableTenants() — see that method's own docblock. */
+    private function availableTenants(\App\Models\User $user): \Illuminate\Support\Collection
+    {
+        $tenants = Tenant::accessibleBy($user)->orderBy('name')->get();
+
+        if ($this->existing_tenant_id && ! $tenants->contains('id', $this->existing_tenant_id)) {
+            $selected = Tenant::select(['id', 'name', 'phone'])->find($this->existing_tenant_id);
+
+            if ($selected) {
+                $tenants->push($selected);
+            }
+        }
+
+        return $tenants;
+    }
+
+    /**
+     * Any tenancy this tenant has ever had, active or ended — flagged so the
+     * landlord gets a chance to confirm this is intentional (e.g.
+     * re-inviting someone whose previous tenancy already ended) rather than
+     * a duplicate pick. Same cross-landlord data-minimisation as
+     * Tenancies\Form::returningTenantHistory() — see that method's own
+     * docblock for why is_own_history exists.
+     */
     private function returningTenantHistory(): \Illuminate\Support\Collection
     {
         if (! $this->forExistingTenant || ! $this->existing_tenant_id) {
             return collect();
         }
 
-        return Tenant::find($this->existing_tenant_id)?->tenancies()->with('house.block.property')->latest('move_in_date')->get() ?? collect();
+        $landlordId = Auth::user()->landlordId();
+
+        return Tenant::find($this->existing_tenant_id)?->tenancies()->with('house.block.property')->latest('move_in_date')->get()
+            ->map(function (Tenancy $tenancy) use ($landlordId) {
+                $tenancy->is_own_history = $landlordId !== null && $tenancy->house?->block?->property?->landlord_id === $landlordId;
+
+                return $tenancy;
+            }) ?? collect();
     }
 
     private function syncRentFromHouse(): void
@@ -190,9 +274,58 @@ class Create extends Component
         $house->update(['status' => 'reserved']);
     }
 
+    /**
+     * SMS as the primary invitation channel (Communication corrections,
+     * section 7) — an explicit landlord action, never automatic, so the
+     * cost/balance preview the view already showed is genuinely what gets
+     * charged. Reuses NotificationService's existing SMS delivery +
+     * SmsWalletService's existing charging policy; see
+     * TenantInvitation::getPhoneAttribute()/getEmailAttribute() and
+     * NotificationService::resolveBillableLandlordId() for how this model
+     * (which has no User/Tenant account yet, for a brand-new tenant)
+     * stands in as the notifiable.
+     */
+    public function sendViaSms(): void
+    {
+        $this->authorize('update', $this->invitation->house);
+
+        if (! $this->invitation->isUsable()) {
+            $this->dispatchResult = 'This invitation is no longer usable — generate a new one.';
+
+            return;
+        }
+
+        $link = route('invitations.accept', $this->invitation->token);
+        $body = app(InvitationCommunicationService::class)->firstTimeSms($this->invitation, $link);
+        $eligibility = app(InvitationCommunicationService::class)->smsEligibility($this->invitation, $body);
+
+        if (! $eligibility['eligible']) {
+            $this->dispatchResult = 'not_sent:'.$eligibility['reason'];
+
+            return;
+        }
+
+        app(NotificationService::class)->notify(
+            $this->invitation, 'tenant_invitation_sms', 'Tenant Invitation', $body, ['sms'], $this->invitation,
+        );
+
+        $this->dispatchResult = 'sent';
+    }
+
     public function render()
     {
         $user = Auth::user();
+
+        $smsPreview = null;
+        if ($this->invitation) {
+            $link = route('invitations.accept', $this->invitation->token);
+            $body = app(InvitationCommunicationService::class)->firstTimeSms($this->invitation, $link);
+            $smsPreview = [
+                'body' => $body,
+                'eligibility' => app(InvitationCommunicationService::class)->smsEligibility($this->invitation, $body),
+                'segmentInfo' => app(\App\Services\MessageSegmentEstimator::class)->describe($body),
+            ];
+        }
 
         $properties = Property::accessibleBy($user)->orderBy('name')->get(['id', 'name']);
 
@@ -212,10 +345,14 @@ class Create extends Component
             'properties' => $properties,
             'blocks' => $blocks,
             'availableHouses' => $housesQuery->get(),
-            'availableTenants' => Tenant::orderBy('name')->get(),
+            // Security audit follow-up, SA-8 — see Tenancies\Form's own
+            // identical fix; this used to be Tenant::orderBy('name')->get().
+            'availableTenants' => $this->availableTenants($user),
+            'tenantSearchResults' => $this->tenantSearchResults(),
             'selectedHouse' => $this->house_id ? House::with('block.property')->find($this->house_id) : null,
             'returningTenantHistory' => $this->returningTenantHistory(),
             'depositPresetOptions' => $this->depositPresetOptions(),
+            'smsPreview' => $smsPreview,
         ]);
     }
 }

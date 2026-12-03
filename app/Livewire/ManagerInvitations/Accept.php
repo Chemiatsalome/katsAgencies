@@ -28,47 +28,49 @@ class Accept extends Component
             ->firstOrFail();
     }
 
+    /**
+     * Security audit finding: isUsable() was checked before the
+     * transaction, which itself never locked the Manager row or re-checked
+     * usability — two concurrent submits of the same invite link could
+     * both pass that check before either wrote status='active', each
+     * racing to create its own User for the same email (the DB's unique
+     * constraint would catch the second one, but as a raw exception, not
+     * the friendly message below). Locking the row for the whole operation
+     * closes the window, same pattern as TenantInvitations\Accept.
+     */
     public function register(): void
     {
-        $this->manager->refresh();
-
-        if (! $this->manager->isUsable()) {
-            $this->addError('password', 'This invitation is no longer available.');
-
-            return;
-        }
-
         $this->validate([
             'password' => ['required', 'string', Password::defaults(), 'confirmed'],
         ]);
 
-        // A defensive re-check, not just a UX nicety: the invited email could
-        // have been claimed by a different account (or a race with another
-        // tab) between mount() and this submit — without it, User::create()
-        // below throws a raw unique-constraint exception instead of a
-        // message the manager can actually do something with.
-        if (User::where('email', $this->manager->email)->exists()) {
-            $this->addError('password', 'An account already exists for this email address. Contact the landlord who invited you.');
-
-            return;
-        }
-
-        // Wrapped so a failure partway through (e.g. a misconfigured/missing
-        // role) can't leave an orphaned User that's neither role-assigned nor
-        // linked back to this Manager — which would also permanently block
-        // retrying, since the email would already be taken by the orphan.
         $user = DB::transaction(function () {
+            $locked = Manager::where('id', $this->manager->id)->lockForUpdate()->first();
+
+            if (! $locked || ! $locked->isUsable()) {
+                return null;
+            }
+
+            // A defensive re-check, not just a UX nicety: the invited email
+            // could have been claimed by a different account between
+            // mount() and this submit — without it, User::create() below
+            // throws a raw unique-constraint exception instead of a message
+            // the manager can actually do something with.
+            if (User::where('email', $locked->email)->exists()) {
+                return null;
+            }
+
             $user = User::create([
-                'name' => $this->manager->name,
-                'email' => $this->manager->email,
+                'name' => $locked->name,
+                'email' => $locked->email,
                 'password' => Hash::make($this->password),
                 'email_verified_at' => now(),
                 'status' => 'active',
             ]);
             $user->assignRole('manager');
-            $user->syncPermissions($this->manager->permissions ?? []);
+            $user->syncPermissions($locked->permissions ?? []);
 
-            $this->manager->update([
+            $locked->update([
                 'user_id' => $user->id,
                 'status' => 'active',
                 'activated_at' => now(),
@@ -76,6 +78,16 @@ class Accept extends Component
 
             return $user;
         });
+
+        $this->manager->refresh();
+
+        if (! $user) {
+            $this->addError('password', $this->manager->isUsable()
+                ? 'An account already exists for this email address. Contact the landlord who invited you.'
+                : 'This invitation is no longer available.');
+
+            return;
+        }
 
         // Mirrors tenant_registered on the tenant-invitation side — the
         // landlord who sent this invite previously had no way to know it

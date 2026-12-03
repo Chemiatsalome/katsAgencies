@@ -42,7 +42,7 @@
                 <x-text-input id="password_confirmation" type="password" wire:model="password_confirmation" class="mt-1 block w-full" />
             </div>
 
-            <x-primary-button type="submit" class="w-full justify-center">Activate Account</x-primary-button>
+            <x-loading-button type="submit" class="w-full justify-center" target="register" loading-text="Activating your account…">Activate Account</x-loading-button>
         </form>
     @endunless
 </div>

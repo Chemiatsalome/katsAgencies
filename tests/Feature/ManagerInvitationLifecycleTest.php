@@ -14,6 +14,33 @@ class ManagerInvitationLifecycleTest extends TestCase
 {
     use RefreshDatabase;
 
+    /**
+     * UX correction shared with Properties\Wizard (see its own test's
+     * docblock for the full reasoning): a wire:key on the step content that
+     * changes with $step is what makes the global scroll-to-top-of-step
+     * observer (resources/js/app.js) fire on every Next/Back.
+     */
+    public function test_each_step_renders_a_distinct_scroll_marker_key_so_the_global_observer_fires_on_every_transition(): void
+    {
+        $this->seed();
+        $landlord = User::role('landlord')->firstOrFail();
+
+        $component = Livewire::actingAs($landlord)->test(Form::class)
+            ->set('name', 'Scroll Marker Manager')
+            ->set('phone', '0700000002')
+            ->set('email', 'scroll-marker-manager@test.test');
+
+        $component->assertSeeHtml('wire:key="manager-wizard-step-1"');
+
+        $component->call('goToStep2');
+        $component->assertSeeHtml('wire:key="manager-wizard-step-2"');
+        $component->assertDontSeeHtml('wire:key="manager-wizard-step-1"');
+
+        $component->call('backToStep1');
+        $component->assertSeeHtml('wire:key="manager-wizard-step-1"');
+        $component->assertDontSeeHtml('wire:key="manager-wizard-step-2"');
+    }
+
     public function test_full_manager_invitation_lifecycle(): void
     {
         $this->seed();

@@ -137,6 +137,7 @@ class ManagerModuleTest extends TestCase
             'status' => 'active',
         ]);
         $otherLandlord->assignRole('landlord');
+        app(\App\Services\PaymentGatewayService::class)->confirmCollectionMethod($otherLandlord->id, 'manual');
 
         $manager = $this->makeManagerUser($otherLandlord->id, 'foreign-manager@test.test', true);
 

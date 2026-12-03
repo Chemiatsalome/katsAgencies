@@ -24,7 +24,7 @@
                         <textarea wire:model="deactivateReason" rows="2" class="w-full rounded-md border-brand-border text-sm" placeholder="Why is this manager's access being deactivated?"></textarea>
                         <x-input-error :messages="$errors->get('deactivateReason')" class="mt-1" />
                         <div class="flex gap-3">
-                            <button type="submit" class="text-xs font-medium text-danger hover:underline">Confirm Deactivation</button>
+                            <button type="submit" wire:loading.attr="disabled" wire:target="confirmDeactivate" class="text-xs font-medium text-danger hover:underline disabled:opacity-50">Confirm Deactivation</button>
                             <button type="button" wire:click="cancelDeactivate" class="text-xs font-medium text-brand-slate hover:underline">Cancel</button>
                         </div>
                     </form>
@@ -36,7 +36,7 @@
                         <textarea wire:model="removeReason" rows="2" class="w-full rounded-md border-brand-border text-sm" placeholder="Why is this manager being removed?"></textarea>
                         <x-input-error :messages="$errors->get('removeReason')" class="mt-1" />
                         <div class="flex gap-3">
-                            <button type="submit" class="text-xs font-medium text-danger hover:underline">Confirm Removal</button>
+                            <button type="submit" wire:loading.attr="disabled" wire:target="confirmRemove" class="text-xs font-medium text-danger hover:underline disabled:opacity-50">Confirm Removal</button>
                             <button type="button" wire:click="cancelRemove" class="text-xs font-medium text-brand-slate hover:underline">Cancel</button>
                         </div>
                     </form>
@@ -108,7 +108,7 @@
                                             @if ($manager->status === 'active')
                                                 <button wire:click="startDeactivate({{ $manager->id }})" class="text-danger hover:underline text-xs font-medium">Deactivate</button>
                                             @elseif ($manager->status === 'inactive')
-                                                <button wire:click="reactivate({{ $manager->id }})" class="text-teal hover:underline text-xs font-medium">Reactivate</button>
+                                                <button wire:click="reactivate({{ $manager->id }})" wire:loading.attr="disabled" wire:target="reactivate({{ $manager->id }})" class="text-teal hover:underline text-xs font-medium disabled:opacity-50">Reactivate</button>
                                                 <button wire:click="startRemove({{ $manager->id }})" class="text-danger hover:underline text-xs font-medium">Remove</button>
                                             @endif
                                         </td>

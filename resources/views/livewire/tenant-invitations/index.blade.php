@@ -75,6 +75,33 @@
                                             @endif
                                         </td>
                                     </tr>
+                                    @if (isset($smsPreviews[$invitation->id]))
+                                        @php $preview = $smsPreviews[$invitation->id]; @endphp
+                                        <tr>
+                                            <td colspan="5" class="px-5 py-3 bg-navy-light/20">
+                                                <div class="space-y-2">
+                                                    <div class="flex items-center justify-between">
+                                                        <h4 class="text-sm font-semibold text-charcoal">New link generated — send it via Kats SMS?</h4>
+                                                        <span class="text-xs text-brand-slate">Wallet balance: KSh {{ number_format($preview['eligibility']['wallet_balance'], 2) }}</span>
+                                                    </div>
+                                                    <p class="text-xs text-brand-slate whitespace-pre-line bg-white border border-brand-border rounded p-2">{{ $preview['body'] }}</p>
+                                                    <p class="text-xs text-brand-slate">{{ $preview['segmentInfo']['length'] }} characters · {{ $preview['segmentInfo']['encoding'] }} · ~{{ $preview['segmentInfo']['segments'] }} segment(s) · Estimated cost: KSh {{ number_format($preview['eligibility']['estimated_cost'], 2) }}</p>
+                                                    @if ($dispatchingInvitationId === $invitation->id && $dispatchResult === 'sent')
+                                                        <p class="text-sm text-success font-medium">Sent.</p>
+                                                    @elseif ($dispatchingInvitationId === $invitation->id && $dispatchResult && str_starts_with($dispatchResult, 'not_sent:'))
+                                                        <p class="text-sm text-danger">{{ substr($dispatchResult, 9) }}</p>
+                                                    @endif
+                                                    @if ($preview['eligibility']['eligible'])
+                                                        <x-primary-button wire:click="sendViaSms({{ $invitation->id }})">Send via SMS</x-primary-button>
+                                                    @else
+                                                        <p class="text-sm text-danger">{{ $preview['eligibility']['reason'] }}
+                                                            <a href="{{ route('landlord.sms-wallet.index') }}" wire:navigate class="text-teal hover:underline">Top up →</a>
+                                                        </p>
+                                                    @endif
+                                                </div>
+                                            </td>
+                                        </tr>
+                                    @endif
                                 @empty
                                     <tr>
                                         <td colspan="5" class="px-5 py-6 text-center text-gray-400">No tenant invitations yet.</td>

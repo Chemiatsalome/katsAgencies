@@ -5,6 +5,7 @@ namespace App\Livewire\RentCharges;
 use App\Models\Payment;
 use App\Models\Property;
 use App\Models\RentCharge;
+use App\Services\RentReminderService;
 use App\Services\RentScheduleService;
 use Illuminate\Support\Facades\Auth;
 use Livewire\Attributes\Layout;
@@ -129,6 +130,44 @@ class Index extends Component
         session()->flash('status', $reverted ? 'Marked as unpaid.' : 'This record has no historical payment to revert.');
     }
 
+    /**
+     * A landlord-triggered nudge, independent of notifications:rent-reminders
+     * (which only fires on the configured day-offsets/weekly schedule) — for
+     * "I want to remind this one tenant right now" instead of waiting for
+     * the next scheduled run. Keyed per calendar day so an accidental
+     * double-click (or a retried request) can't send the tenant two copies
+     * within the same day, while still allowing a fresh nudge tomorrow if
+     * the balance is still unpaid.
+     */
+    public ?int $previewingChargeId = null;
+
+    /** "Send Reminder" is a two-step confirm (Communication corrections, section 12) — this opens the preview; sendReminder() below only ever fires from that preview's own confirm button. */
+    public function previewReminder(int $chargeId): void
+    {
+        $charge = RentCharge::with('tenancy.tenant', 'tenancy.house.block.property')->findOrFail($chargeId);
+        $this->authorize('update', $charge->tenancy);
+
+        $this->previewingChargeId = $chargeId;
+    }
+
+    public function cancelPreview(): void
+    {
+        $this->previewingChargeId = null;
+    }
+
+    public function sendReminder(int $chargeId): void
+    {
+        $charge = RentCharge::with('tenancy.tenant', 'tenancy.house.block.property')->findOrFail($chargeId);
+        $this->authorize('update', $charge->tenancy);
+        $this->previewingChargeId = null;
+
+        $sent = app(RentReminderService::class)->sendManualReminder($charge);
+
+        session()->flash('status', $sent
+            ? "Reminder sent to {$charge->tenancy->tenant->name}."
+            : "A reminder was already sent to {$charge->tenancy->tenant->name} today.");
+    }
+
     /** Cached per landlord within the request — cheap to call once per row in the table. */
     public function financialStartDateFor(RentCharge $charge): \Illuminate\Support\Carbon
     {
@@ -212,12 +251,38 @@ class Index extends Component
             ->keyBy(fn (array $row) => $row['charge']->id)
             ->map(fn (array $row) => $row['credit_applied']);
 
+        $reminderPreview = null;
+        if ($this->previewingChargeId) {
+            $previewCharge = RentCharge::with('tenancy.tenant', 'tenancy.house.block.property')->find($this->previewingChargeId);
+            $built = $previewCharge ? app(\App\Services\RentCommunicationService::class)->reminderFor($previewCharge) : null;
+
+            if ($built) {
+                $previewLandlordId = $previewCharge->tenancy->house->block->property->landlord_id;
+                $wallet = app(\App\Services\SmsWalletService::class);
+                $willUseSms = in_array('sms', $built['channels'], true);
+                $balance = $wallet->balance($previewLandlordId);
+                $cost = $willUseSms ? $wallet->rate() : 0.0;
+
+                $reminderPreview = [
+                    'charge' => $previewCharge,
+                    'template' => $built,
+                    'segmentInfo' => app(\App\Services\MessageSegmentEstimator::class)->describe($built['body']),
+                    'willUseSms' => $willUseSms,
+                    'walletBalance' => $balance,
+                    'estimatedCost' => $cost,
+                    'expectedRemainingBalance' => max(0, $balance - $cost),
+                    'insufficientBalance' => $willUseSms && $balance < $cost,
+                ];
+            }
+        }
+
         return view('livewire.rent-charges.index', [
             'charges' => $charges,
             'creditByChargeId' => $creditByChargeId,
             'properties' => $properties,
             'availableYears' => app(RentScheduleService::class)->availableYears($landlordId),
             'payingCharge' => $this->chargeForModal(),
+            'reminderPreview' => $reminderPreview,
         ]);
     }
 }

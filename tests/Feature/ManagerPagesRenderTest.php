@@ -45,6 +45,12 @@ class ManagerPagesRenderTest extends TestCase
         $this->actingAs($landlord)->get(route('manage.managers.edit', $manager))->assertOk();
         $this->actingAs($landlord)->get(route('manage.managers.activity', $manager))->assertOk();
 
+        // Pre-deployment hardening (SA-10) added AuthenticateSession
+        // globally — see ProfileTest's identical fix for why switching
+        // actingAs() to a *different* user via a real get() within one
+        // shared test session needs a flush first.
+        session()->flush();
+
         // A manager must never reach the manager-management pages themselves.
         $this->actingAs($managerUser)->get(route('manage.managers.index'))->assertForbidden();
     }

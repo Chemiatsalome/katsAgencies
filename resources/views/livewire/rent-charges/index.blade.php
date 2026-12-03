@@ -156,6 +156,9 @@
                                                     <button wire:click="openPaymentModal({{ $charge->id }})" class="text-teal hover:underline text-xs font-medium ml-2">
                                                         Record Payment
                                                     </button>
+                                                    <button wire:click="previewReminder({{ $charge->id }})" class="text-navy hover:underline text-xs font-medium ml-2">
+                                                        Send Reminder
+                                                    </button>
                                                 @endif
                                             @endcan
                                         </td>
@@ -233,6 +236,46 @@
                             <button type="button" wire:click="closePaymentModal" class="text-sm text-brand-slate hover:text-charcoal">Cancel</button>
                         </div>
                     </form>
+                </div>
+            </div>
+        @endif
+
+        @if ($reminderPreview)
+            <div class="fixed inset-0 bg-charcoal/40 flex items-center justify-center z-50" wire:click.self="cancelPreview">
+                <div class="bg-white rounded-lg shadow-lg border border-brand-border p-6 w-full max-w-lg space-y-4">
+                    <h3 class="text-sm font-semibold text-charcoal">Review Rent Reminder</h3>
+
+                    <div class="text-xs text-brand-slate grid grid-cols-2 gap-1">
+                        <p>Tenant: <span class="font-medium text-charcoal">{{ $reminderPreview['charge']->tenancy->tenant->name }}</span></p>
+                        <p>Unit: <span class="font-medium text-charcoal">{{ $reminderPreview['charge']->tenancy->house->block->property->name }}, {{ $reminderPreview['charge']->tenancy->house->house_number }}</span></p>
+                        <p>Outstanding: <span class="font-medium text-charcoal">KSh {{ number_format($reminderPreview['charge']->amount_expected - $reminderPreview['charge']->amount_paid, 2) }}</span></p>
+                        <p>Due date: <span class="font-medium text-charcoal">{{ $reminderPreview['charge']->due_date->format('j M Y') }}</span></p>
+                        @if ($reminderPreview['charge']->due_date->isPast())
+                            <p>Days overdue: <span class="font-medium text-charcoal">{{ (int) now()->diffInDays($reminderPreview['charge']->due_date, true) }}</span></p>
+                        @endif
+                        <p>Channels: <span class="font-medium text-charcoal">{{ implode(', ', $reminderPreview['template']['channels']) }}</span></p>
+                    </div>
+
+                    <div>
+                        <p class="text-xs font-semibold text-charcoal mb-1">Message Preview</p>
+                        <p class="text-xs text-brand-slate whitespace-pre-line bg-gray-50 border border-brand-border rounded p-3 max-h-48 overflow-y-auto">{{ $reminderPreview['template']['body'] }}</p>
+                    </div>
+
+                    @if ($reminderPreview['willUseSms'])
+                        <div class="text-xs text-brand-slate space-y-0.5">
+                            <p>{{ $reminderPreview['segmentInfo']['length'] }} characters · {{ $reminderPreview['segmentInfo']['encoding'] }} · ~{{ $reminderPreview['segmentInfo']['segments'] }} segment(s)</p>
+                            <p>SMS wallet balance: KSh {{ number_format($reminderPreview['walletBalance'], 2) }} · Estimated cost: KSh {{ number_format($reminderPreview['estimatedCost'], 2) }} · Balance after sending: KSh {{ number_format($reminderPreview['expectedRemainingBalance'], 2) }}</p>
+                        </div>
+                    @endif
+
+                    @if ($reminderPreview['insufficientBalance'])
+                        <p class="text-sm text-danger">Insufficient SMS wallet balance — this will send on the remaining channels ({{ implode(', ', array_diff($reminderPreview['template']['channels'], ['sms'])) ?: 'none' }}) only, never silently dropped without you knowing.</p>
+                    @endif
+
+                    <div class="flex items-center gap-3">
+                        <x-primary-button wire:click="sendReminder({{ $reminderPreview['charge']->id }})">Confirm &amp; Send</x-primary-button>
+                        <button type="button" wire:click="cancelPreview" class="text-sm text-brand-slate hover:text-charcoal">Cancel</button>
+                    </div>
                 </div>
             </div>
         @endif

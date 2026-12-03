@@ -53,6 +53,26 @@ class TenantInvitation extends Model
         return $this->belongsTo(Tenancy::class, 'resulting_tenancy_id');
     }
 
+    /**
+     * Lets this model itself stand in as NotificationService::notify()'s
+     * $notifiable for a brand-new tenant who has no Tenant/User record yet
+     * (existing_tenant_id null) — that method reads ->phone/->email off
+     * whatever it's given, and this invitation's own tenant_phone/
+     * tenant_email columns are exactly that, just named differently.
+     * Communication corrections, section 7/11: lets invitation sending
+     * reuse the existing SMS/email/wallet-charging infra unchanged rather
+     * than hand-rolling a second dispatch path.
+     */
+    public function getPhoneAttribute(): ?string
+    {
+        return $this->tenant_phone;
+    }
+
+    public function getEmailAttribute(): ?string
+    {
+        return $this->tenant_email;
+    }
+
     public function isExpired(): bool
     {
         return $this->status === 'expired' || $this->expires_at->isPast();

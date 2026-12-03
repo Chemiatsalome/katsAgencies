@@ -17,6 +17,10 @@
             <div>
                 <x-input-label for="email" value="Email Address" />
                 <x-text-input id="email" type="email" wire:model="email" class="mt-1 block w-full" />
+                <p class="mt-1 text-xs text-brand-slate">
+                    Used to sign in and, for now, as your landlord's contact email for you — you can change either
+                    one independently later from My Profile.
+                </p>
                 <x-input-error :messages="$errors->get('email')" class="mt-1" />
             </div>
 
@@ -30,7 +34,7 @@
                 <x-text-input id="password_confirmation" type="password" wire:model="password_confirmation" class="mt-1 block w-full" />
             </div>
 
-            <x-primary-button type="submit" class="w-full justify-center">Create My Account</x-primary-button>
+            <x-loading-button type="submit" class="w-full justify-center" target="register" loading-text="Creating your account…">Create My Account</x-loading-button>
         </form>
     @endif
 </div>

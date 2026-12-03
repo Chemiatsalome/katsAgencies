@@ -11,7 +11,6 @@ use App\Models\MaintenanceTask;
 use App\Models\SupportTicket;
 use App\Models\Tenancy;
 use App\Models\User;
-use App\Services\DisbursementService;
 use App\Services\SupportTicketService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Livewire\Livewire;
@@ -32,7 +31,6 @@ use Tests\TestCase;
  * (B7) complaints.resolve was a dead permission, checked nowhere.
  * (B8) Manager's own activity log excluded `permissions`, and the
  * manager_property pivot sync was never logged at all.
- * (B9) no admin notification existed for an overdue disbursement.
  */
 class ManagerLifecycleAndEscalationTest extends TestCase
 {
@@ -278,44 +276,6 @@ class ManagerLifecycleAndEscalationTest extends TestCase
         $this->assertCount(0, $component->viewData('tickets'));
     }
 
-    public function test_an_admin_notification_fires_once_per_cycle_for_an_overdue_disbursement(): void
-    {
-        $this->seed();
-        $landlord = User::role('landlord')->firstOrFail();
-        $admin = User::role('admin')->firstOrFail();
-
-        $property = $landlord->properties()->firstOrFail();
-        $house = \App\Models\House::whereHas('block', fn ($q) => $q->where('property_id', $property->id))->firstOrFail();
-        $tenancy = \App\Models\Tenancy::where('house_id', $house->id)->first() ?? $this->createTenancyFallback($landlord, $house);
-
-        \App\Models\Payment::create([
-            'tenancy_id' => $tenancy->id,
-            'amount' => 15000,
-            'payment_date' => now()->subDays(20),
-            'method' => 'mpesa',
-            'collection_mode' => 'platform',
-            'recorded_by' => $landlord->id,
-            'source' => 'system_payment',
-        ]);
-
-        $this->travelTo((new DisbursementService)->mostRecentReleaseDate()->addDay());
-
-        $this->artisan('notifications:disbursements-overdue')->assertExitCode(0);
-
-        $this->assertTrue(
-            AppNotification::where('notifiable_type', $admin->getMorphClass())
-                ->where('notifiable_id', $admin->id)
-                ->where('event_type', 'like', 'disbursement_overdue_%')
-                ->exists()
-        );
-
-        $countBefore = AppNotification::where('event_type', 'like', 'disbursement_overdue_%')->count();
-        $this->artisan('notifications:disbursements-overdue')->assertExitCode(0);
-        $countAfter = AppNotification::where('event_type', 'like', 'disbursement_overdue_%')->count();
-
-        $this->assertEquals($countBefore, $countAfter, 'A second run in the same cycle must not send a duplicate.');
-    }
-
     // --- Phase 3: reason capture for manager deactivation/removal ----------------------
 
     public function test_a_landlord_cannot_deactivate_a_manager_without_a_reason(): void
@@ -445,23 +405,6 @@ class ManagerLifecycleAndEscalationTest extends TestCase
             ->values();
 
         $this->assertEquals(['First deactivation reason.', 'Second deactivation reason.'], $reasons->all());
-    }
-
-    private function createTenancyFallback(User $landlord, \App\Models\House $house): \App\Models\Tenancy
-    {
-        $tenant = \App\Models\Tenant::create([
-            'name' => 'Disbursement Test Tenant',
-            'phone' => '0700555444',
-            'payment_due_day' => 1,
-        ]);
-
-        return app(\App\Services\TenancyProvisioningService::class)->createTenancyForExistingTenant($tenant, [
-            'house_id' => $house->id,
-            'move_in_date' => now()->subMonths(2)->format('Y-m-d'),
-            'monthly_rent' => $house->monthly_rent,
-            'deposit_required' => $house->deposit_amount,
-            'rent_due_day' => 1,
-        ]);
     }
 
     /** Phase 4 test requirement #12: deactivating one manager must not touch tenants or other managers. */

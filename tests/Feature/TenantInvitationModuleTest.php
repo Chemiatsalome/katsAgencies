@@ -55,6 +55,82 @@ class TenantInvitationModuleTest extends TestCase
     }
 
     /**
+     * Part 2 (Property Terms / Tenant Invitations / Maintenance / Manage
+     * Tenancy improvements): the previous share text was a single brief
+     * sentence with no landlord name, no Kats Agencies branding, and no
+     * clear property/block/unit breakdown.
+     */
+    public function test_the_invitation_share_message_uses_the_full_professional_wording(): void
+    {
+        $this->seed();
+
+        $landlord = User::role('landlord')->firstOrFail();
+        $house = $this->vacantHouseFor($landlord);
+
+        $component = Livewire::actingAs($landlord)
+            ->test(Create::class)
+            ->set('property_id', $house->block->property_id)
+            ->set('block_id', $house->block_id)
+            ->set('house_id', $house->id)
+            ->set('monthly_rent', '12000')
+            ->set('deposit_required', '12000')
+            ->set('rent_due_day', 5)
+            ->set('move_in_date', now()->format('Y-m-d'))
+            ->call('generate')
+            ->assertHasNoErrors();
+
+        // The message is only ever embedded inside mailto:/sms:/wa.me? href
+        // attributes (never rendered as plain visible text), so it has to
+        // be extracted and URL-decoded rather than checked with
+        // assertSee(), which only sees rendered text content.
+        $html = $component->html();
+        preg_match('/href="mailto:[^"]*body=([^"&]+)"/', $html, $matches);
+        $this->assertNotEmpty($matches, 'Could not find the mailto share link to extract the message from.');
+        $decodedMessage = urldecode($matches[1]);
+
+        $this->assertStringContainsString('You have been invited to register as a tenant on Kats Agencies by '.$landlord->name, $decodedMessage);
+        $this->assertStringContainsString('Property details', $decodedMessage);
+        $this->assertStringContainsString('Property: '.$house->block->property->name, $decodedMessage);
+        $this->assertStringContainsString('Block/Section: '.$house->block->name, $decodedMessage);
+        $this->assertStringContainsString('Unit/Space: '.$house->house_number, $decodedMessage);
+        $this->assertStringContainsString('If you were not expecting this invitation', $decodedMessage);
+        $this->assertStringContainsString('Kats Agencies', $decodedMessage);
+
+        $this->assertStringNotContainsString('wa.me/0', $html, 'The WhatsApp link must use the normalized 254... format, not a bare local 0... number.');
+    }
+
+    /** SMS and email share links must keep working — they reuse the exact same $shareText, just via a different URI scheme. */
+    public function test_sms_and_email_invitation_links_still_work_alongside_the_new_message(): void
+    {
+        $this->seed();
+
+        $landlord = User::role('landlord')->firstOrFail();
+        $house = $this->vacantHouseFor($landlord);
+
+        $component = Livewire::actingAs($landlord)
+            ->test(Create::class)
+            ->set('property_id', $house->block->property_id)
+            ->set('block_id', $house->block_id)
+            ->set('house_id', $house->id)
+            ->set('monthly_rent', '12000')
+            ->set('deposit_required', '12000')
+            ->set('rent_due_day', 5)
+            ->set('move_in_date', now()->format('Y-m-d'))
+            ->call('generate')
+            ->assertHasNoErrors();
+
+        $html = $component->html();
+        $this->assertStringContainsString('mailto:', $html);
+        $this->assertStringContainsString('sms:', $html);
+        $this->assertStringContainsString('wa.me/', $html);
+
+        // No hardcoded dev host leaks into the shared invitation link —
+        // route() already resolves against config('app.url'); this proves
+        // the generated link is never a bare, un-routed string.
+        $this->assertStringContainsString(route('invitations.accept', TenantInvitation::latest('id')->first()->token), $html);
+    }
+
+    /**
      * Regression/feature test: Invite Tenant was rebuilt to adopt Add
      * Tenant's "Deposit Paid" preset+summary UI, backed by two new columns
      * on tenant_invitations (initial_deposit_paid, deposit_method) that

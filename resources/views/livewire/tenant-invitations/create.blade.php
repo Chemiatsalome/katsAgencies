@@ -71,15 +71,37 @@
                                 </select>
                                 <x-input-error :messages="$errors->get('existing_tenant_id')" class="mt-1" />
 
+                                <div class="mt-2">
+                                    <p class="text-xs text-brand-slate">Not in the list above? Search by their full phone number or email to find a returning tenant from elsewhere on the platform.</p>
+                                    <x-text-input type="text" wire:model.live.debounce.500ms="tenantSearch" placeholder="Full phone number or email…" class="mt-1 block w-full text-sm" />
+                                    @if ($tenantSearch !== '' && $tenantSearchResults->isEmpty())
+                                        <p class="text-xs text-brand-slate mt-1">No match — enter the complete phone number or email.</p>
+                                    @elseif ($tenantSearchResults->isNotEmpty())
+                                        <ul class="mt-1 border border-brand-border rounded-md divide-y divide-gray-100">
+                                            @foreach ($tenantSearchResults as $result)
+                                                <li>
+                                                    <button type="button" wire:click="selectSearchedTenant({{ $result->id }})" class="w-full text-left px-3 py-2 text-sm hover:bg-offwhite">
+                                                        {{ $result->name }} ({{ $result->phone }})
+                                                    </button>
+                                                </li>
+                                            @endforeach
+                                        </ul>
+                                    @endif
+                                </div>
+
                                 @if ($returningTenantHistory->isNotEmpty())
                                     <div class="mt-2 rounded-md bg-warning/10 border border-warning/30 text-charcoal text-sm px-4 py-3 space-y-2">
                                         <p class="font-medium">This tenant already has {{ $returningTenantHistory->count() }} {{ $returningTenantHistory->count() === 1 ? 'tenancy record' : 'tenancy records' }} in the system:</p>
                                         <ul class="list-disc list-inside text-xs text-brand-slate">
                                             @foreach ($returningTenantHistory as $past)
                                                 <li>
-                                                    {{ $past->house->block->property->name }}, {{ $past->house->house_number }}
-                                                    — {{ $past->move_in_date->format('d M Y') }} to {{ $past->move_out_date?->format('d M Y') ?? ($past->lease_end_date?->format('d M Y') ?? 'present') }}
-                                                    ({{ ucfirst(str_replace('_', ' ', $past->status)) }})
+                                                    @if ($past->is_own_history)
+                                                        {{ $past->house->block->property->name }}, {{ $past->house->house_number }}
+                                                        — {{ $past->move_in_date->format('d M Y') }} to {{ $past->move_out_date?->format('d M Y') ?? ($past->lease_end_date?->format('d M Y') ?? 'present') }}
+                                                        ({{ ucfirst(str_replace('_', ' ', $past->status)) }})
+                                                    @else
+                                                        A tenancy with another landlord on this platform (details not shown).
+                                                    @endif
                                                 </li>
                                             @endforeach
                                         </ul>
@@ -244,7 +266,45 @@
                 @else
                     @php
                         $link = route('invitations.accept', $invitation->token);
-                        $shareText = "You're invited to register as a tenant at {$invitation->house->block->property->name}, Block {$invitation->house->block->name}, Unit {$invitation->house->house_number}. Complete your registration: {$link}";
+                        // Part 2: the tenant's own name is only known once
+                        // they actually register (this invitation can be
+                        // sent before a Tenant record exists at all) — a
+                        // generic greeting is used rather than inventing a
+                        // name or adding a new field to capture one just
+                        // for this message.
+                        $tenantGreetingName = $invitation->existingTenant?->name ?? 'there';
+                        $landlordName = $invitation->house->block->property->landlord->name;
+                        $propertyName = $invitation->house->block->property->name;
+                        $blockName = $invitation->house->block->name;
+                        $unitNumber = $invitation->house->house_number;
+                        // route() already resolves against config('app.url') —
+                        // never a hardcoded host — so this is already the
+                        // correct production domain once APP_URL is set
+                        // there; what shows as 127.0.0.1 locally is the
+                        // local .env's own APP_URL, not a code-level bug.
+                        $shareText = <<<MESSAGE
+                        Hello {$tenantGreetingName},
+
+                        You have been invited to register as a tenant on Kats Agencies by {$landlordName}.
+
+                        Property details
+
+                        Property: {$propertyName}
+                        Block/Section: {$blockName}
+                        Unit/Space: {$unitNumber}
+
+                        To accept the invitation and complete your tenant registration, please use the secure link below:
+
+                        {$link}
+
+                        Once registered, you will be able to access your tenancy information and the relevant tenant services on Kats Agencies.
+
+                        If you were not expecting this invitation or need clarification about the property or tenancy details, please contact your landlord directly.
+
+                        Thank you,
+
+                        Kats Agencies
+                        MESSAGE;
                     @endphp
                     <div class="bg-white shadow-sm rounded-lg border border-brand-border p-6 space-y-5" x-data="{ copied: false }">
                         <div class="bg-green-50 border border-green-200 text-green-800 text-sm rounded-md px-4 py-2">
@@ -262,6 +322,30 @@
                             @endif
                         </div>
 
+                        @if ($smsPreview)
+                            <div class="bg-navy-light/30 border border-navy/10 rounded-md p-4 space-y-3">
+                                <div class="flex items-center justify-between">
+                                    <h4 class="text-sm font-semibold text-charcoal">Send via Kats SMS {{ $smsPreview['eligibility']['eligible'] ? '(Recommended)' : '' }}</h4>
+                                    <span class="text-xs text-brand-slate">Wallet balance: KSh {{ number_format($smsPreview['eligibility']['wallet_balance'], 2) }}</span>
+                                </div>
+                                <p class="text-xs text-brand-slate whitespace-pre-line bg-white border border-brand-border rounded p-2">{{ $smsPreview['body'] }}</p>
+                                <p class="text-xs text-brand-slate">{{ $smsPreview['segmentInfo']['length'] }} characters · {{ $smsPreview['segmentInfo']['encoding'] }} · ~{{ $smsPreview['segmentInfo']['segments'] }} segment(s) · Estimated cost: KSh {{ number_format($smsPreview['eligibility']['estimated_cost'], 2) }}</p>
+
+                                @if ($dispatchResult === 'sent')
+                                    <p class="text-sm text-success font-medium">Invitation submitted via SMS.</p>
+                                @elseif ($dispatchResult && str_starts_with($dispatchResult, 'not_sent:'))
+                                    <p class="text-sm text-danger">{{ substr($dispatchResult, 9) }}</p>
+                                @endif
+
+                                @if ($smsPreview['eligibility']['eligible'])
+                                    <x-primary-button wire:click="sendViaSms" wire:loading.attr="disabled">Send Invitation via SMS</x-primary-button>
+                                @else
+                                    <div class="text-sm text-danger">{{ $smsPreview['eligibility']['reason'] }}</div>
+                                    <a href="{{ route('landlord.sms-wallet.index') }}" wire:navigate class="text-sm text-teal hover:underline">Top up SMS wallet →</a>
+                                @endif
+                            </div>
+                        @endif
+
                         <div>
                             <x-input-label value="Invitation Link" />
                             <div class="mt-1 flex items-center gap-2">
@@ -276,8 +360,13 @@
 
                         <div class="flex flex-wrap items-center gap-3 text-sm">
                             <a href="mailto:{{ $invitation->tenant_email }}?subject={{ urlencode('Tenant Registration Invitation') }}&body={{ urlencode($shareText) }}" class="px-3 py-2 rounded-md border border-brand-border hover:bg-gray-50">Send via Email</a>
-                            <a href="sms:{{ $invitation->tenant_phone }}?body={{ urlencode($shareText) }}" class="px-3 py-2 rounded-md border border-brand-border hover:bg-gray-50">Send via SMS</a>
-                            <a href="https://wa.me/{{ preg_replace('/[^0-9]/', '', (string) $invitation->tenant_phone) }}?text={{ urlencode($shareText) }}" target="_blank" rel="noopener" class="px-3 py-2 rounded-md border border-brand-border hover:bg-gray-50">Share via WhatsApp</a>
+                            <a href="sms:{{ $invitation->tenant_phone }}?body={{ urlencode($shareText) }}" class="px-3 py-2 rounded-md border border-brand-border hover:bg-gray-50">Open in Phone's SMS App</a>
+                            {{-- normalizePhone(), not a bare digit-strip — a
+                                 local "07..." number needs the "254" country
+                                 code for wa.me to resolve it at all; mirrors
+                                 Tenancies\Show::buildWhatsappUrl()'s own use
+                                 of the same helper. --}}
+                            <a href="https://wa.me/{{ app(\App\Services\MpesaService::class)->normalizePhone((string) $invitation->tenant_phone) }}?text={{ urlencode($shareText) }}" target="_blank" rel="noopener" class="px-3 py-2 rounded-md border border-brand-border hover:bg-gray-50">Share via WhatsApp</a>
                         </div>
 
                         <div class="flex items-center gap-3 pt-3 border-t border-brand-border">

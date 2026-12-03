@@ -9,6 +9,7 @@ use App\Models\Property;
 use App\Models\RentCharge;
 use App\Models\Tenancy;
 use App\Services\NotificationService;
+use App\Services\RentReminderService;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\Auth;
 use Livewire\Attributes\Url;
@@ -44,6 +45,8 @@ class Index extends Component
 
     public bool $notifyTenant = false;
 
+    public ?int $previewingTenancyId = null;
+
     public function updatedPropertyId(): void
     {
         $this->blockId = 'all';
@@ -57,23 +60,66 @@ class Index extends Component
         abort_unless(Auth::user()->hasManagerPermission('finance.view_rent_status'), 403);
     }
 
+    /**
+     * Same manual nudge as Tenancies\Show::sendReminder() — delegates to the
+     * same RentReminderService so the landlord's actual reminder_channels
+     * setting (including SMS, when enabled) and the wording/dedup guard
+     * can't drift between entry points. This used to hand-roll its own
+     * NotificationService call hardcoded to ['in_app', 'email'], which is
+     * exactly why SMS never went out from here even when enabled.
+     */
+    /** Oldest outstanding charge on this tenancy — the one RentCommunicationService::reminderFor() actually builds the reminder from (it inspects every other outstanding charge too, for multi-period detection). Returns null when genuinely nothing is owed. */
+    private function oldestOutstandingCharge(Tenancy $tenancy): ?RentCharge
+    {
+        return $tenancy->rentCharges()
+            ->whereIn('status', ['unpaid', 'partial', 'overdue'])
+            ->orderBy('due_date')
+            ->first();
+    }
+
+    /**
+     * "Send Reminder" is now a two-step confirm (Communication corrections,
+     * section 12) — this just opens the preview; sendReminder() below is
+     * the actual send, only reachable from that preview's own confirm
+     * button. The landlord sees the exact message and its real estimated
+     * cost before anything is sent or charged.
+     */
+    public function previewReminder(int $tenancyId): void
+    {
+        $tenancy = Tenancy::with(['tenant', 'house.block.property'])->findOrFail($tenancyId);
+        $this->authorize('update', $tenancy);
+
+        $this->previewingTenancyId = $this->oldestOutstandingCharge($tenancy) ? $tenancyId : null;
+
+        if (! $this->previewingTenancyId) {
+            session()->flash('status', 'No outstanding rent to remind about — this tenant is fully paid up.');
+        }
+    }
+
+    public function cancelPreview(): void
+    {
+        $this->previewingTenancyId = null;
+    }
+
     public function sendReminder(int $tenancyId): void
     {
         $tenancy = Tenancy::with(['tenant', 'house.block.property'])->findOrFail($tenancyId);
         $this->authorize('update', $tenancy);
 
-        $outstanding = $tenancy->rentCharges()->outstanding()->get()->sum(fn (RentCharge $c) => $c->amount_expected - $c->amount_paid);
+        $charge = $this->oldestOutstandingCharge($tenancy);
+        $this->previewingTenancyId = null;
 
-        app(NotificationService::class)->notify(
-            $tenancy->tenant,
-            'rent_reminder',
-            'Rent Payment Reminder',
-            "This is a reminder that your rent for {$tenancy->house->house_number} at {$tenancy->house->block->property->name} is overdue by KSh ".number_format($outstanding, 2).'. Please make payment as soon as possible.',
-            ['in_app', 'email'],
-            $tenancy
-        );
+        if (! $charge) {
+            session()->flash('status', 'No outstanding rent to remind about — this tenant is fully paid up.');
 
-        session()->flash('status', "Reminder sent to {$tenancy->tenant->name}.");
+            return;
+        }
+
+        $sent = app(RentReminderService::class)->sendManualReminder($charge);
+
+        session()->flash('status', $sent
+            ? "Reminder sent to {$tenancy->tenant->name}."
+            : "A reminder was already sent to {$tenancy->tenant->name} today.");
     }
 
     /** Waives every late fee currently on this tenancy's outstanding charges at once — the Arrears row is already an aggregate across periods, so the action matches that. */
@@ -294,12 +340,40 @@ class Index extends Component
             ['path' => request()->url(), 'query' => request()->query()]
         );
 
+        $reminderPreview = null;
+        if ($this->previewingTenancyId) {
+            $previewTenancy = Tenancy::with('tenant', 'house.block.property')->find($this->previewingTenancyId);
+            $charge = $previewTenancy ? $this->oldestOutstandingCharge($previewTenancy) : null;
+            $built = $charge ? app(\App\Services\RentCommunicationService::class)->reminderFor($charge) : null;
+
+            if ($built) {
+                $landlordId = $previewTenancy->house->block->property->landlord_id;
+                $wallet = app(\App\Services\SmsWalletService::class);
+                $willUseSms = in_array('sms', $built['channels'], true);
+                $balance = $wallet->balance($landlordId);
+                $cost = $willUseSms ? $wallet->rate() : 0.0;
+
+                $reminderPreview = [
+                    'tenancy' => $previewTenancy,
+                    'charge' => $charge,
+                    'template' => $built,
+                    'segmentInfo' => app(\App\Services\MessageSegmentEstimator::class)->describe($built['body']),
+                    'willUseSms' => $willUseSms,
+                    'walletBalance' => $balance,
+                    'estimatedCost' => $cost,
+                    'expectedRemainingBalance' => max(0, $balance - $cost),
+                    'insufficientBalance' => $willUseSms && $balance < $cost,
+                ];
+            }
+        }
+
         return view('livewire.arrears.index', [
             'rows' => $rows,
             'properties' => $properties,
             'blocks' => $blocks,
             'totalArrears' => $tenancies->sum('arrears'),
             'pendingWaiverRequests' => $pendingWaiverRequests,
+            'reminderPreview' => $reminderPreview,
         ]);
     }
 }

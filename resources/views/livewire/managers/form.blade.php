@@ -11,6 +11,11 @@
         <div class="py-8">
             <div class="max-w-2xl mx-auto px-4 sm:px-6 lg:px-8">
 
+                {{-- wire:key changes with every step, so Livewire always removes and
+                     re-inserts this whole block rather than patching it in place — that
+                     "freshly added node" is what the global scroll-to-top-of-step
+                     observer (resources/js/app.js) detects, on both Next and Back. --}}
+                <div wire:key="manager-wizard-step-{{ $step }}" data-wizard-step-top class="scroll-mt-20">
                 <div class="flex items-center gap-2 mb-6 text-xs font-medium">
                     <span class="px-2 py-1 rounded-full {{ $step >= 1 ? 'bg-navy text-white' : 'bg-gray-100 text-brand-slate' }}">1. Details</span>
                     <span class="text-brand-slate">—</span>
@@ -132,6 +137,7 @@
                         </div>
                     </div>
                 @endif
+                </div>
             </div>
         </div>
     </div>
