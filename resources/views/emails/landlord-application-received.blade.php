@@ -10,7 +10,10 @@
             Thanks for registering to list properties on Kats Agencies. We've received your application and it's now with our team for review.
         </p>
         <p style="font-size: 14px; line-height: 1.6; color: #52514E;">
-            You'll get another email as soon as a decision is made — usually within a short while. No action is needed from you in the meantime.
+            In the meantime, please confirm your email address using the separate verification link we just sent you — you'll need both that and our team's approval before you can log in.
+        </p>
+        <p style="font-size: 14px; line-height: 1.6; color: #52514E;">
+            You'll get another email as soon as a decision is made — usually within a short while.
         </p>
         <p style="margin-top: 24px; font-size: 12px; color: #64748B;">Kats Agencies — Property &amp; Tenancy Management</p>
     </div>

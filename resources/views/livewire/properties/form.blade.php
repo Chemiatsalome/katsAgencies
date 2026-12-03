@@ -123,7 +123,7 @@
                     </div>
 
                     <div class="flex items-center gap-3">
-                        <x-primary-button type="submit">Save Property</x-primary-button>
+                        <x-primary-button type="submit" wire:loading.attr="disabled" wire:target="save">Save Property</x-primary-button>
                         <a href="{{ route('manage.properties.index') }}" wire:navigate class="text-sm text-brand-slate hover:text-brand-slate">Cancel</a>
                     </div>
                 </form>

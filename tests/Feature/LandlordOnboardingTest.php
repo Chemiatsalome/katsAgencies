@@ -42,6 +42,7 @@ class LandlordOnboardingTest extends TestCase
     {
         $this->seed(\Database\Seeders\RoleSeeder::class);
         $this->seed(\Database\Seeders\PermissionSeeder::class);
+        $this->seed(\Database\Seeders\LegalDocumentSeeder::class);
 
         $component = Volt::test('pages.auth.register')
             ->set('name', 'New Landlord')
@@ -51,7 +52,8 @@ class LandlordOnboardingTest extends TestCase
             ->set('property_location', 'Nyali, Mombasa')
             ->set('intended_unit_count', '5')
             ->set('password', 'password123')
-            ->set('password_confirmation', 'password123');
+            ->set('password_confirmation', 'password123')
+            ->set('termsAccepted', true);
 
         $component->call('register')->assertRedirect(route('pending-approval', absolute: false));
 
@@ -80,6 +82,7 @@ class LandlordOnboardingTest extends TestCase
     {
         $this->seed(RoleSeeder::class);
         $this->seed(\Database\Seeders\PermissionSeeder::class);
+        $this->seed(\Database\Seeders\LegalDocumentSeeder::class);
 
         Notification::fake();
 
@@ -92,6 +95,7 @@ class LandlordOnboardingTest extends TestCase
             ->set('intended_unit_count', '5')
             ->set('password', 'password123')
             ->set('password_confirmation', 'password123')
+            ->set('termsAccepted', true)
             ->call('register');
 
         $user = User::where('email', 'onlyoneemail@example.test')->firstOrFail();

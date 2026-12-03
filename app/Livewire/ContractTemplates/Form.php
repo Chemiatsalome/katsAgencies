@@ -175,6 +175,7 @@ TEXT;
     public function useDefaultTemplate(): void
     {
         $this->body = self::DEFAULT_TEMPLATE_BODY;
+        $this->name = $this->name !== '' ? $this->name : 'Residential Tenancy Agreement';
     }
 
     public function mount(?ContractTemplate $template = null): void

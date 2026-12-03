@@ -739,10 +739,11 @@ class LandlordTenancyModuleTest extends TestCase
             ->assertHasNoErrors();
 
         // Targets the oldest outstanding charge, not just any/the newest.
+        // Event type is now template-specific — see RentCommunicationService::reminderFor().
         $this->assertTrue(
             AppNotification::where('related_type', $older->getMorphClass())
                 ->where('related_id', $older->id)
-                ->where('event_type', 'rent_reminder_manual_'.now()->format('Ymd'))
+                ->where('event_type', 'like', 'rent_reminder_%_'.now()->format('Ymd'))
                 ->exists()
         );
     }

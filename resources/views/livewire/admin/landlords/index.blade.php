@@ -19,7 +19,7 @@
                     <textarea wire:model="reason" rows="2" class="w-full rounded-md border-brand-border text-sm" placeholder="Why is this landlord's account being suspended?"></textarea>
                     <x-input-error :messages="$errors->get('reason')" class="mt-1" />
                     <div class="flex gap-3">
-                        <button type="submit" class="text-xs font-medium text-danger hover:underline">Confirm Suspension</button>
+                        <button type="submit" wire:loading.attr="disabled" wire:target="confirmStatusChange" class="text-xs font-medium text-danger hover:underline disabled:opacity-50">Confirm Suspension</button>
                         <button type="button" wire:click="cancelStatusChange" class="text-xs font-medium text-brand-slate hover:underline">Cancel</button>
                     </div>
                 </form>
@@ -75,7 +75,10 @@
                                                  no Reject next to it nudges toward approving by default. --}}
                                             <a href="{{ route('admin.landlords.applications') }}" wire:navigate class="text-teal hover:underline text-xs">Review Application</a>
                                         @else
-                                            <button wire:click="updateStatus({{ $row->user->id }}, 'active')" class="text-success hover:underline text-xs">Reactivate</button>
+                                            <button wire:click="updateStatus({{ $row->user->id }}, 'active')" wire:loading.attr="disabled" wire:target="updateStatus({{ $row->user->id }}, 'active')" class="text-success hover:underline text-xs disabled:opacity-50">Reactivate</button>
+                                            @unless ($row->user->hasVerifiedEmail())
+                                                <span class="block text-[11px] text-warning mt-0.5">Email not verified yet</span>
+                                            @endunless
                                         @endif
                                     </td>
                                 </tr>

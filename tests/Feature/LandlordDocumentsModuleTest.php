@@ -75,11 +75,20 @@ class LandlordDocumentsModuleTest extends TestCase
         ]));
         $document = $contract->document;
 
+        // Pre-deployment hardening (SA-10) added AuthenticateSession
+        // globally — see ProfileTest's identical fix for why switching
+        // actingAs() to a *different* user via a real get() within one
+        // shared test session needs a flush first.
+
         // The landlord who owns this tenancy — already worked, must keep working.
         $this->actingAs($landlord)->get(route('documents.show', $document))->assertOk();
 
+        session()->flush();
+
         // The tenant this lease actually belongs to — this is the fix.
         $this->actingAs($tenantUser)->get(route('documents.show', $document))->assertOk();
+
+        session()->flush();
 
         // A different tenant entirely must still be refused.
         $otherTenant = Tenant::create(['name' => 'Someone Else', 'phone' => '0700000999', 'payment_due_day' => 1]);
@@ -234,6 +243,12 @@ class LandlordDocumentsModuleTest extends TestCase
 
         $this->actingAs($tenantUser)->get(route('documents.show', $document))->assertOk();
 
+        // Pre-deployment hardening (SA-10) added AuthenticateSession
+        // globally — see ProfileTest's identical fix for why switching
+        // actingAs() to a *different* user via a real get() within one
+        // shared test session needs a flush first.
+        session()->flush();
+
         $otherTenant = Tenant::create(['name' => 'Someone Else', 'phone' => '0700000995', 'payment_due_day' => 1]);
         $otherTenantUser = app(TenancyProvisioningService::class)->createPortalAccount(
             $otherTenant, $otherTenant->name, 'other-complaint-tenant@example.test', 'password'
@@ -251,6 +266,12 @@ class LandlordDocumentsModuleTest extends TestCase
         $document = $this->complaintWithEvidence($tenancy, $landlord->id);
 
         $this->actingAs($landlord)->get(route('documents.show', $document))->assertOk();
+
+        // Pre-deployment hardening (SA-10) added AuthenticateSession
+        // globally — see ProfileTest's identical fix for why switching
+        // actingAs() to a *different* user via a real get() within one
+        // shared test session needs a flush first.
+        session()->flush();
 
         $otherLandlord = User::factory()->create(['status' => 'active']);
         $otherLandlord->assignRole('landlord');
@@ -403,6 +424,12 @@ class LandlordDocumentsModuleTest extends TestCase
 
         $this->actingAs($tenantUser)->get(route('documents.show', $document))->assertOk();
 
+        // Pre-deployment hardening (SA-10) added AuthenticateSession
+        // globally — see ProfileTest's identical fix for why switching
+        // actingAs() to a *different* user via a real get() within one
+        // shared test session needs a flush first.
+        session()->flush();
+
         // A different tenant entirely must still be refused.
         $otherTenant = Tenant::create(['name' => 'Someone Else', 'phone' => '0700000998', 'payment_due_day' => 1]);
         $otherTenantUser = app(TenancyProvisioningService::class)->createPortalAccount(
@@ -422,6 +449,12 @@ class LandlordDocumentsModuleTest extends TestCase
         $document = $this->depositDeductionWithEvidence($tenancy, $landlord->id);
 
         $this->actingAs($landlord)->get(route('documents.show', $document))->assertOk();
+
+        // Pre-deployment hardening (SA-10) added AuthenticateSession
+        // globally — see ProfileTest's identical fix for why switching
+        // actingAs() to a *different* user via a real get() within one
+        // shared test session needs a flush first.
+        session()->flush();
 
         $otherLandlord = User::factory()->create(['status' => 'active']);
         $otherLandlord->assignRole('landlord');
@@ -528,6 +561,12 @@ class LandlordDocumentsModuleTest extends TestCase
 
         $this->actingAs($tenantUser)->get(route('documents.show', $document))->assertOk();
 
+        // Pre-deployment hardening (SA-10) added AuthenticateSession
+        // globally — see ProfileTest's identical fix for why switching
+        // actingAs() to a *different* user via a real get() within one
+        // shared test session needs a flush first.
+        session()->flush();
+
         $otherTenant = Tenant::create(['name' => 'Someone Else', 'phone' => '0700000997', 'payment_due_day' => 1]);
         $otherTenantUser = app(TenancyProvisioningService::class)->createPortalAccount(
             $otherTenant, $otherTenant->name, 'other-notice-tenant@example.test', 'password'
@@ -545,6 +584,12 @@ class LandlordDocumentsModuleTest extends TestCase
         $document = $this->tenancyNoticeWithEvidence($tenancy, $landlord->id);
 
         $this->actingAs($landlord)->get(route('documents.show', $document))->assertOk();
+
+        // Pre-deployment hardening (SA-10) added AuthenticateSession
+        // globally — see ProfileTest's identical fix for why switching
+        // actingAs() to a *different* user via a real get() within one
+        // shared test session needs a flush first.
+        session()->flush();
 
         $otherLandlord = User::factory()->create(['status' => 'active']);
         $otherLandlord->assignRole('landlord');
@@ -599,6 +644,12 @@ class LandlordDocumentsModuleTest extends TestCase
 
         $this->actingAs($tenantUser)->get(route('documents.show', $document))->assertOk();
 
+        // Pre-deployment hardening (SA-10) added AuthenticateSession
+        // globally — see ProfileTest's identical fix for why switching
+        // actingAs() to a *different* user via a real get() within one
+        // shared test session needs a flush first.
+        session()->flush();
+
         $otherTenant = Tenant::create(['name' => 'Someone Else', 'phone' => '0700000996', 'payment_due_day' => 1]);
         $otherTenantUser = app(TenancyProvisioningService::class)->createPortalAccount(
             $otherTenant, $otherTenant->name, 'other-change-request-tenant@example.test', 'password'
@@ -616,6 +667,12 @@ class LandlordDocumentsModuleTest extends TestCase
         $document = $this->tenancyChangeRequestWithEvidence($tenancy, $landlord->id);
 
         $this->actingAs($landlord)->get(route('documents.show', $document))->assertOk();
+
+        // Pre-deployment hardening (SA-10) added AuthenticateSession
+        // globally — see ProfileTest's identical fix for why switching
+        // actingAs() to a *different* user via a real get() within one
+        // shared test session needs a flush first.
+        session()->flush();
 
         $otherLandlord = User::factory()->create(['status' => 'active']);
         $otherLandlord->assignRole('landlord');

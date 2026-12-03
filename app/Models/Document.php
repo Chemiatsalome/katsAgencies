@@ -54,6 +54,18 @@ class Document extends Model
         return route('documents.show', $this);
     }
 
+    /**
+     * Browsers can inline-preview a PDF via <embed>, but not a Word
+     * document — there's no in-browser renderer to hand it to, so a
+     * landlord's uploaded .doc/.docx lease needs a plain download link
+     * instead of an <embed> that would just show empty/broken (see
+     * Tenant\Contract's view).
+     */
+    public function isPdf(): bool
+    {
+        return $this->mime_type === 'application/pdf';
+    }
+
     protected static function booted(): void
     {
         // Hard stop at the model layer, not just in the UI that happens to

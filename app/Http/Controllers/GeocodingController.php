@@ -37,12 +37,18 @@ class GeocodingController extends Controller
             ]);
         }
 
+        // Defaults to Kenya — the existing behavior for the authenticated
+        // property-address callers, which never pass this param. Only the
+        // registration form (which collects a country first) passes a
+        // different code.
+        $country = strtolower((string) $request->query('country', 'ke'));
+
         try {
             $response = Http::timeout(5)->get('https://api.locationiq.com/v1/autocomplete', [
                 'key' => $apiKey,
                 'q' => $query,
                 'limit' => 5,
-                'countrycodes' => 'ke',
+                'countrycodes' => $country,
                 'format' => 'json',
                 'normalizeaddress' => 1,
             ]);

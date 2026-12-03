@@ -54,6 +54,20 @@ class RentScheduleService
                 $daysInMonth = Carbon::create($year, $month)->daysInMonth;
                 $dueDate = Carbon::create($year, $month, min($tenancy->dueDay(), $daysInMonth));
 
+                // Communication corrections, section 3: a tenancy that
+                // moves in mid-month, after the landlord's configured
+                // due-day-of-month has already passed for that same
+                // calendar month, must never be billed with a due date
+                // earlier than the day they actually moved in — that
+                // would make them "overdue" for rent before the tenancy
+                // even existed. Only ever moves the date later (never
+                // earlier), and only for this tenancy's own move-in month;
+                // every subsequent period's due date is already on/after
+                // move_in_date by construction, so this is a no-op there.
+                if ($tenancy->move_in_date && $tenancy->move_in_date->gt($dueDate)) {
+                    $dueDate = $tenancy->move_in_date->copy();
+                }
+
                 $charge = RentCharge::firstOrCreate(
                     ['tenancy_id' => $tenancy->id, 'period_year' => $year, 'period_month' => $month],
                     [
@@ -124,6 +138,12 @@ class RentScheduleService
             if ($percentage <= 0) {
                 continue;
             }
+
+            // Same channels the landlord chose for rent reminders — a
+            // tenant warned by SMS about an upcoming late fee should also
+            // be told by SMS once it's actually charged, not silently
+            // dropped back to in-app only.
+            $channels = array_filter(explode(',', (string) LandlordSetting::get($id, 'reminder_channels', 'in_app'))) ?: ['in_app'];
 
             $charges = RentCharge::whereIn('status', ['unpaid', 'partial', 'overdue'])
                 ->whereNull('late_fee_charged_at')
@@ -213,7 +233,7 @@ class RentScheduleService
                         'late_fee_charged',
                         'Late Fee Applied',
                         "A late fee of KSh ".number_format($fee, 2)." was added to your {$periodLabel} rent because it was still unpaid after the due date.",
-                        ['in_app'],
+                        $channels,
                         $tenancy,
                     );
 

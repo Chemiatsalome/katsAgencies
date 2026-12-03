@@ -27,10 +27,32 @@
                     <div>
                         <div class="flex items-center justify-between mb-1">
                             <x-input-label for="body" value="Agreement Text" />
+                            {{--
+                                Deliberately not wire:click + wire:confirm:
+                                wire:confirm's expression is evaluated by the
+                                server at the last render, not at click time,
+                                and `body` is a deferred (non-.live) model —
+                                so typing into Agreement Text updates the
+                                browser instantly but never reaches the
+                                server until some other request happens.
+                                Gating the dialog on the server-side value of
+                                `body` is therefore stale either way: it
+                                can show an unwanted "are you sure?" for a
+                                genuinely-empty new template (and a landlord
+                                declining it, reasonably, is left with a
+                                permanently empty field instead of the
+                                default), or skip it entirely for one where
+                                text was just typed but not yet round-tripped
+                                — silently overwriting it instead. Checking
+                                Alpine's own `$wire.body` here reads the
+                                live, already-up-to-date client value, so the
+                                decision is correct either way regardless of
+                                whether a request has happened yet.
+                            --}}
                             <button
                                 type="button"
-                                wire:click="useDefaultTemplate"
-                                wire:confirm="{{ $body ? 'This will replace the current text with the default template. Continue?' : '' }}"
+                                x-data
+                                x-on:click="(!$wire.body || confirm('This will replace the current text with the default template. Continue?')) && $wire.useDefaultTemplate()"
                                 class="text-xs text-teal hover:underline"
                             >Start from default template</button>
                         </div>

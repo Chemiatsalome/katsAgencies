@@ -32,7 +32,12 @@ class Index extends Component
     private const PRIORITY_ORDER_SQL = "CASE priority WHEN 'emergency' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END";
 
     #[Url]
-    public string $tab = 'dashboard';
+    // Part 3: Requests, not Dashboard — a landlord opening Maintenance for
+    // the first time (zero requests, zero work orders yet) used to land on
+    // a dashboard whose own stat tiles all link into the Work Orders tab,
+    // making Requests easy to miss entirely as where a new issue actually
+    // starts. Dashboard remains one click away in the nav, unchanged.
+    public string $tab = 'requests';
 
     #[Url]
     public string $status = 'open';
@@ -42,6 +47,25 @@ class Index extends Component
 
     #[Url]
     public int $perPage = 25;
+
+    // New request form — a landlord logging an issue themselves, routed
+    // through the same Complaint review -> convertToTask() pipeline a
+    // tenant's own submitted request already uses. Deliberately not the
+    // same form as "New Task" below, which stays a direct, no-complaint
+    // work order for ops/preventive work with no tenant involved.
+    public bool $showComplaintForm = false;
+
+    public ?int $complaint_property_id = null;
+
+    public ?int $complaint_house_id = null;
+
+    public string $complaint_subject = '';
+
+    public string $complaint_category = 'general';
+
+    public string $complaint_description = '';
+
+    public string $complaint_priority = 'medium';
 
     // New task form
     public bool $showTaskForm = false;
@@ -166,6 +190,63 @@ class Index extends Component
             $this->activeComplaintId = $complaintId;
             $this->showComplaintThread = true;
         }
+    }
+
+    public function updatedComplaintPropertyId(): void
+    {
+        $this->complaint_house_id = null;
+    }
+
+    public function openComplaintForm(): void
+    {
+        $this->reset(['complaint_property_id', 'complaint_house_id', 'complaint_subject', 'complaint_description']);
+        $this->complaint_category = 'general';
+        $this->complaint_priority = 'medium';
+        $this->showComplaintForm = true;
+    }
+
+    public function cancelComplaintForm(): void
+    {
+        $this->showComplaintForm = false;
+    }
+
+    /**
+     * Stage 1 of the existing request -> work-order lifecycle, just now
+     * reachable by a landlord directly and not only through a tenant's own
+     * submission. Creates a Complaint in the same 'submitted' state a
+     * tenant's own request starts in — review and conversion from here on
+     * is the exact same convertToTask() every other complaint already goes
+     * through, so nothing downstream needed to change.
+     */
+    public function createComplaint(): void
+    {
+        $this->authorize('create', Complaint::class);
+
+        $data = $this->validate([
+            'complaint_property_id' => ['required', 'exists:properties,id'],
+            'complaint_house_id' => ['nullable', 'exists:houses,id'],
+            'complaint_subject' => ['required', 'string', 'max:255'],
+            'complaint_category' => ['required', 'string', 'max:255'],
+            'complaint_description' => ['nullable', 'string'],
+            'complaint_priority' => ['required', 'in:low,medium,high,emergency'],
+        ]);
+
+        $property = Property::findOrFail($data['complaint_property_id']);
+        $this->authorize('update', $property);
+
+        Complaint::create([
+            'property_id' => $property->id,
+            'house_id' => $data['complaint_house_id'] ?: null,
+            'category' => $data['complaint_category'],
+            'subject' => $data['complaint_subject'],
+            'description' => $data['complaint_description'],
+            'priority' => $data['complaint_priority'],
+            'status' => 'submitted',
+            'submitted_by' => Auth::id(),
+        ]);
+
+        $this->showComplaintForm = false;
+        session()->flash('status', 'Maintenance request logged.');
     }
 
     public function updatedTaskPropertyId(): void
@@ -951,6 +1032,7 @@ class Index extends Component
         $data = [
             'properties' => $properties,
             'houses' => $this->task_property_id ? House::whereHas('block', fn ($q) => $q->where('property_id', $this->task_property_id))->accessibleBy($user)->orderBy('house_number')->get() : collect(),
+            'complaintHouses' => $this->complaint_property_id ? House::whereHas('block', fn ($q) => $q->where('property_id', $this->complaint_property_id))->accessibleBy($user)->orderBy('house_number')->get() : collect(),
             'activeComplaint' => null,
             'complaintUpdates' => collect(),
             'completingTaskHasExpense' => false,
@@ -991,7 +1073,11 @@ class Index extends Component
             $openTasksCount = (clone $tasksQuery)->open()->count();
             $unconvertedCount = (clone $unconvertedComplaintsQuery)->count();
 
-            $data['openCount'] = $openTasksCount + $unconvertedCount;
+            // Part 3: kept separate and accurate — see the dashboard
+            // blade's own comment for why these are no longer summed into
+            // one combined "Open Tasks" figure.
+            $data['openTasksCount'] = $openTasksCount;
+            $data['unconvertedCount'] = $unconvertedCount;
             $data['emergencyCount'] = (clone $tasksQuery)->open()->where('priority', 'emergency')->count()
                 + (clone $unconvertedComplaintsQuery)->where('priority', 'emergency')->count();
             $data['awaitingConfirmationCount'] = (clone $tasksQuery)

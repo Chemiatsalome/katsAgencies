@@ -5,6 +5,7 @@ namespace App\Livewire\Applications;
 use App\Models\Application;
 use App\Models\House;
 use App\Models\Tenant;
+use App\Services\MpesaService;
 use App\Services\TenancyProvisioningService;
 use Illuminate\Support\Facades\Auth;
 use Livewire\Component;
@@ -88,10 +89,18 @@ class Show extends Component
             return;
         }
 
-        $tenant = Tenant::firstOrCreate(
-            ['phone' => $this->application->applicant_phone],
-            ['name' => $this->application->applicant_name, 'email' => $this->application->applicant_email]
-        );
+        // Phase 10: matched on every raw format the applicant's number
+        // could already be stored under (see
+        // MpesaService::equivalentRawPhoneFormats()) rather than an exact
+        // string match — a differently-formatted-but-identical number
+        // must find the existing Tenant, not create a duplicate one.
+        $normalizedPhone = app(MpesaService::class)->normalizePhone($this->application->applicant_phone);
+        $tenant = Tenant::whereIn('phone', app(MpesaService::class)->equivalentRawPhoneFormats($normalizedPhone))->first()
+            ?? Tenant::create([
+                'phone' => $this->application->applicant_phone,
+                'name' => $this->application->applicant_name,
+                'email' => $this->application->applicant_email,
+            ]);
 
         $tenancy = app(TenancyProvisioningService::class)->createTenancyForExistingTenant($tenant, [
             'house_id' => $house->id,

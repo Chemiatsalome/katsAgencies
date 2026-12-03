@@ -5,6 +5,7 @@ namespace App\Livewire\Applications;
 use App\Models\Application;
 use App\Models\House;
 use App\Models\Property;
+use App\Rules\ValidPhoneNumber;
 use Illuminate\Support\Facades\Auth;
 use Livewire\Component;
 use Livewire\Attributes\Layout;
@@ -38,7 +39,10 @@ class Form extends Component
             'desired_property_id' => ['required', 'exists:properties,id'],
             'desired_house_id' => ['nullable', 'exists:houses,id'],
             'applicant_name' => ['required', 'string', 'max:255'],
-            'applicant_phone' => ['required', 'string', 'max:32'],
+            // Phase 10: this becomes the Tenant.phone lookup/creation key
+            // on approval (Applications\Show::approveAndConvert()) — same
+            // rule as every other direct tenant-phone entry point.
+            'applicant_phone' => ['required', 'string', 'max:32', new ValidPhoneNumber('KE')],
             'applicant_email' => ['nullable', 'email'],
             'application_date' => ['required', 'date'],
             'notes' => ['nullable', 'string'],

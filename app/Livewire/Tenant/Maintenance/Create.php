@@ -124,13 +124,14 @@ class Create extends Component
         // emergency. In-app + email only, until that's addressed.
         $channels = $complaint->priority === 'emergency' ? ['in_app', 'email'] : ['in_app'];
 
-        app(NotificationService::class)->notify(
-            $tenancy->house->block->property->landlord,
+        app(NotificationService::class)->notifyPropertyStakeholders(
+            $tenancy->house->block->property,
             'complaint_submitted',
             $complaint->priority === 'emergency' ? 'EMERGENCY Maintenance Request' : 'New Maintenance Request',
             "{$tenant->name} ({$tenancy->house->house_number}) reported: {$this->subject}",
             $channels,
             $complaint,
+            'complaints.view',
         );
 
         session()->flash('status', 'Your request has been submitted.');

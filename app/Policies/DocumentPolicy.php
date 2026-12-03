@@ -5,7 +5,6 @@ namespace App\Policies;
 use App\Models\Complaint;
 use App\Models\DepositDeduction;
 use App\Models\DepositPayment;
-use App\Models\Disbursement;
 use App\Models\Document;
 use App\Models\Expense;
 use App\Models\House;
@@ -17,6 +16,11 @@ use App\Models\TenancyChangeRequest;
 use App\Models\TenancyNotice;
 use App\Models\Tenant;
 use App\Models\User;
+use App\Models\UtilityAccount;
+use App\Models\UtilityAllocationSettlement;
+use App\Models\UtilityBalanceSubmission;
+use App\Models\UtilityMeterReading;
+use App\Models\UtilityWaterPaymentReport;
 
 class DocumentPolicy
 {
@@ -114,15 +118,28 @@ class DocumentPolicy
                 || $subject->tenancy?->tenant_id === $user->tenant?->id,
             $subject instanceof TenancyChangeRequest => Tenancy::accessibleBy($user)->whereKey($subject->tenancy_id)->exists()
                 || $subject->tenancy?->tenant_id === $user->tenant?->id,
-            // Payout evidence (e.g. an admin's bank/M-Pesa confirmation slip
-            // for a disbursement) — the landlord it was paid out to, only.
-            // Admins see everything via the Gate::before bypass already.
-            $subject instanceof Disbursement => $subject->landlord_id === $user->landlordId(),
             // Expense has no per-manager property scope anywhere in the app
             // yet (see Expenses/Index.php, which scopes by landlord_id
             // alone) — matched here rather than inventing a stricter rule
             // just for its documents.
             $subject instanceof Expense => $subject->property->landlord_id === $user->landlordId(),
+            // Security audit finding (Utilities evidence had no case here at
+            // all, so it fell to default => false for every role — account-
+            // number proof, balance screenshots, meter-reading photos and
+            // water payment evidence were all unreachable, including by the
+            // tenant who uploaded them). house_id is null for shared/
+            // landlord-managed accounts, so the tenant fallback only ever
+            // applies to an individual account's own current occupant.
+            $subject instanceof UtilityAccount => UtilityAccount::accessibleBy($user)->whereKey($subject->id)->exists()
+                || ($subject->house_id && $user->tenant?->currentTenancy()?->house_id === $subject->house_id),
+            $subject instanceof UtilityBalanceSubmission => UtilityBalanceSubmission::accessibleBy($user)->whereKey($subject->id)->exists()
+                || $user->tenant?->tenancies()->whereKey($subject->tenancy_id)->exists(),
+            $subject instanceof UtilityMeterReading => UtilityMeterReading::accessibleBy($user)->whereKey($subject->id)->exists()
+                || $user->tenant?->tenancies()->whereKey($subject->tenancy_id)->exists(),
+            $subject instanceof UtilityAllocationSettlement => UtilityAllocationSettlement::accessibleBy($user)->whereKey($subject->id)->exists()
+                || $user->tenant?->tenancies()->whereKey($subject->allocation?->tenancy_id)->exists(),
+            $subject instanceof UtilityWaterPaymentReport => UtilityWaterPaymentReport::accessibleBy($user)->whereKey($subject->id)->exists()
+                || $user->tenant?->tenancies()->whereKey($subject->tenancy_id)->exists(),
             default => false,
         };
     }

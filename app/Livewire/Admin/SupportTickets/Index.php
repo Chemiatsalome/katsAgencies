@@ -28,7 +28,9 @@ class Index extends Component
 
     public function toggleExpand(int $ticketId): void
     {
-        $this->expandedTicketId = $this->expandedTicketId === $ticketId ? null : $ticketId;
+        // A chat conversation list selects, it doesn't accordion-toggle —
+        // clicking the already-open conversation again should not close it.
+        $this->expandedTicketId = $ticketId;
         $this->replyBody = '';
         $this->resolveNote = '';
     }
@@ -63,8 +65,11 @@ class Index extends Component
             ->when($this->status !== 'all', fn ($q) => $q->where('status', $this->status))
             ->latest();
 
+        $tickets = $query->get();
+
         return view('livewire.admin.support-tickets.index', [
-            'tickets' => $query->get(),
+            'tickets' => $tickets,
+            'selectedTicket' => $tickets->firstWhere('id', $this->expandedTicketId),
         ]);
     }
 }

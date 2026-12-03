@@ -2,7 +2,6 @@
 
 namespace App\Services;
 
-use App\Models\Disbursement;
 use App\Models\Manager;
 use App\Models\Payment;
 use App\Models\Tenancy;
@@ -75,10 +74,6 @@ class AccountClosureService
 
         if (Manager::where('landlord_id', $landlord->id)->exists()) {
             $blockers[] = 'You still have manager delegations on file. Remove every manager first.';
-        }
-
-        if (Disbursement::where('landlord_id', $landlord->id)->where('status', 'awaiting_landlord_confirmation')->exists()) {
-            $blockers[] = 'You have a payout awaiting your confirmation.';
         }
 
         $tenancyIds = Tenancy::whereHas('house.block', fn ($q) => $q->whereIn('property_id', $propertyIds))->pluck('id');

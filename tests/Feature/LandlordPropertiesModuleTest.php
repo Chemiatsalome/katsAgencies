@@ -212,6 +212,7 @@ class LandlordPropertiesModuleTest extends TestCase
             ->call('goToStep3')
             ->set('groups.0.deposit_mode', 'none')
             ->call('goToStep4')
+            ->set('termsAccepted', true)
             ->call('save')
             ->assertHasNoErrors();
 

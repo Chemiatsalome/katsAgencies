@@ -142,6 +142,22 @@ class ContractService
         ]);
     }
 
+    /**
+     * Fields that have no sensible fallback in substitutePlaceholders() and
+     * will render blank in the generated agreement if left unset. Checked
+     * before generation (Tenancies/Show::generateContract()) so the
+     * landlord gets a specific, actionable warning instead of just an
+     * agreement that reads oddly with gaps in it.
+     *
+     * @return array<string,string> setting key => human label
+     */
+    public function missingLetterheadFields(int $landlordId): array
+    {
+        $required = ['contract_drawn_by_name' => 'Drawn By'];
+
+        return array_filter($required, fn ($label, $key) => blank(LandlordSetting::get($landlordId, $key)), ARRAY_FILTER_USE_BOTH);
+    }
+
     private function substitutePlaceholders(string $body, Tenancy $tenancy): string
     {
         $house = $tenancy->house;
@@ -181,9 +197,18 @@ class ContractService
             '{{landlord_phone}}' => $landlord->phone ?? '',
             '{{landlord_email}}' => $landlord->email,
             '{{landlord_address}}' => LandlordSetting::get($landlordId, 'contract_landlord_address', ''),
-            '{{agency_name}}' => LandlordSetting::get($landlordId, 'contract_agency_name', ''),
-            '{{supervisor_name}}' => LandlordSetting::get($landlordId, 'contract_supervisor_name', ''),
-            '{{supervisor_phone}}' => LandlordSetting::get($landlordId, 'contract_supervisor_phone', ''),
+            // These three have a sensible fallback to the landlord's own
+            // registration details when the dedicated Settings → Contract
+            // Letterhead fields were never filled in — a much smaller
+            // chance of a tenant-facing agreement reading with multiple
+            // blank lines than defaulting straight to ''.
+            '{{agency_name}}' => LandlordSetting::get($landlordId, 'contract_agency_name') ?: ($landlord->business_name ?? ''),
+            '{{supervisor_name}}' => LandlordSetting::get($landlordId, 'contract_supervisor_name') ?: $landlord->name,
+            '{{supervisor_phone}}' => LandlordSetting::get($landlordId, 'contract_supervisor_phone') ?: ($landlord->phone ?? ''),
+            // No sensible fallback — this names a specific person, not
+            // something derivable from the landlord's own account. Flagged
+            // to the landlord before generation instead (see
+            // Tenancies/Show::generateContract()).
             '{{drawn_by_name}}' => LandlordSetting::get($landlordId, 'contract_drawn_by_name', ''),
         ]);
     }

@@ -14,9 +14,34 @@
             {{-- Not in the header slot above — Livewire's reactive wire:id
                  boundary only wraps the layout's main $slot, not $header, so a
                  wire:click placed there silently never fires. --}}
-            @if ($tab === 'scheduled' || $tab === 'vendors')
+            @if ($tab === 'requests' || $tab === 'scheduled' || $tab === 'vendors')
                 <div class="flex justify-end">
-                    @if ($tab === 'scheduled')
+                    @if ($tab === 'requests')
+                        {{--
+                            Part 3: before this, the only "add something new"
+                            affordance anywhere on this page was "+ New Task"
+                            on the Work Orders tab — which creates a
+                            MaintenanceTask directly (correct, and left
+                            unchanged, for a landlord logging ops/preventive
+                            work with no tenant involved; see createTask()'s
+                            own docblock). A landlord wanting to log an
+                            *issue* had no request-first path of their own at
+                            all. This creates a Complaint instead, through
+                            the exact same review → convertToTask() pipeline
+                            a tenant's own submitted request already goes
+                            through — not a second maintenance system.
+
+                            Gated by the same ComplaintPolicy::create() the
+                            backend re-checks on submit — a manager viewing
+                            this page (no complaints.create permission
+                            exists, by design; see PermissionSeeder) never
+                            sees a button for an action they can't actually
+                            take.
+                        --}}
+                        @can('create', \App\Models\Complaint::class)
+                            <button wire:click="openComplaintForm" class="px-3 py-1.5 text-sm rounded-md bg-navy text-white hover:bg-navy-dark">+ New Request</button>
+                        @endcan
+                    @elseif ($tab === 'scheduled')
                         <button wire:click="openTaskForm" class="px-3 py-1.5 text-sm rounded-md bg-navy text-white hover:bg-navy-dark">+ New Task</button>
                     @else
                         <button wire:click="openVendorForm" class="px-3 py-1.5 text-sm rounded-md bg-navy text-white hover:bg-navy-dark">+ New Vendor</button>
@@ -34,8 +59,18 @@
 
             {{-- DASHBOARD --}}
             @if ($tab === 'dashboard')
-                <div class="grid grid-cols-2 md:grid-cols-5 gap-4">
-                    <x-stat-tile label="Open Tasks" :value="$openCount" href="{{ route('manage.maintenance.index', ['tab' => 'scheduled', 'status' => 'open']) }}" />
+                {{--
+                    Part 3: a single combined "Open Tasks" figure (requests +
+                    work orders summed) made it impossible to tell "I have 1
+                    new request, 0 work orders" from "I have 1 work order, 0
+                    requests" at a glance — kept as two separate, accurate
+                    counts instead, each still backed by the exact same
+                    underlying queries as before ($unconvertedCount/
+                    $openTasksCount), not a new calculation.
+                --}}
+                <div class="grid grid-cols-2 md:grid-cols-6 gap-4">
+                    <x-stat-tile label="Open Requests" :value="$unconvertedCount" href="{{ route('manage.maintenance.index', ['tab' => 'requests']) }}" />
+                    <x-stat-tile label="Open Work Orders" :value="$openTasksCount" href="{{ route('manage.maintenance.index', ['tab' => 'scheduled', 'status' => 'open']) }}" />
                     <x-stat-tile label="Emergencies" :value="$emergencyCount" tone="{{ $emergencyCount > 0 ? 'critical' : 'neutral' }}" />
                     <x-stat-tile label="Awaiting Tenant Confirmation" :value="$awaitingConfirmationCount" href="{{ route('manage.maintenance.index', ['tab' => 'scheduled', 'status' => 'completed']) }}" tone="{{ $awaitingConfirmationCount > 0 ? 'warning' : 'neutral' }}" />
                     <x-stat-tile label="Scheduled Today" :value="$scheduledTodayCount" />
@@ -120,7 +155,7 @@
                                     </td>
                                 </tr>
                             @empty
-                                <tr><td colspan="6" class="px-5 py-6 text-center text-gray-400">No open tenant requests.</td></tr>
+                                <tr><td colspan="6" class="px-5 py-6 text-center text-gray-400">No maintenance requests yet. When a maintenance issue is reported, it will appear here for review.</td></tr>
                             @endforelse
                         </tbody>
                     </table>
@@ -302,7 +337,7 @@
                                     </td>
                                 </tr>
                             @empty
-                                <tr><td colspan="7" class="px-5 py-6 text-center text-gray-400">No tasks match this filter.</td></tr>
+                                <tr><td colspan="7" class="px-5 py-6 text-center text-gray-400">No work orders yet. Approved maintenance requests can be converted into work orders for scheduling and execution.</td></tr>
                             @endforelse
                         </tbody>
                     </table>
@@ -374,6 +409,64 @@
                 </div>
             @endif
         </div>
+
+        {{-- New Request modal — see openComplaintForm()'s own docblock for how this differs from New Task below. --}}
+        @if ($showComplaintForm)
+            <div class="fixed inset-0 bg-charcoal/40 flex items-center justify-center z-50" wire:click.self="cancelComplaintForm">
+                <form wire:submit="createComplaint" class="bg-white rounded-lg shadow-lg border border-brand-border p-6 w-full max-w-lg space-y-4">
+                    <h3 class="text-sm font-semibold text-charcoal">New Maintenance Request</h3>
+                    <div>
+                        <x-input-label for="complaint_property_id" value="Property" />
+                        <select id="complaint_property_id" wire:model.live="complaint_property_id" class="mt-1 block w-full rounded-md border-brand-border">
+                            <option value="">Select property…</option>
+                            @foreach ($properties as $property)
+                                <option value="{{ $property->id }}">{{ $property->name }}</option>
+                            @endforeach
+                        </select>
+                        <x-input-error :messages="$errors->get('complaint_property_id')" class="mt-1" />
+                    </div>
+                    @if ($complaint_property_id)
+                        <div>
+                            <x-input-label for="complaint_house_id" value="Unit (optional)" />
+                            <select id="complaint_house_id" wire:model="complaint_house_id" class="mt-1 block w-full rounded-md border-brand-border">
+                                <option value="">Whole property</option>
+                                @foreach ($complaintHouses as $house)
+                                    <option value="{{ $house->id }}">{{ $house->house_number }}</option>
+                                @endforeach
+                            </select>
+                        </div>
+                    @endif
+                    <div>
+                        <x-input-label for="complaint_subject" value="Subject" />
+                        <x-text-input id="complaint_subject" type="text" wire:model="complaint_subject" class="mt-1 block w-full" />
+                        <x-input-error :messages="$errors->get('complaint_subject')" class="mt-1" />
+                    </div>
+                    <div class="grid grid-cols-2 gap-4">
+                        <div>
+                            <x-input-label for="complaint_category" value="Category" />
+                            <x-text-input id="complaint_category" type="text" wire:model="complaint_category" class="mt-1 block w-full" />
+                        </div>
+                        <div>
+                            <x-input-label for="complaint_priority" value="Priority" />
+                            <select id="complaint_priority" wire:model="complaint_priority" class="mt-1 block w-full rounded-md border-brand-border">
+                                <option value="low">Low</option>
+                                <option value="medium">Medium</option>
+                                <option value="high">High</option>
+                                <option value="emergency">Emergency</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div>
+                        <x-input-label for="complaint_description" value="Description (optional)" />
+                        <textarea id="complaint_description" wire:model="complaint_description" rows="3" class="mt-1 block w-full rounded-md border-brand-border"></textarea>
+                    </div>
+                    <div class="flex items-center gap-3">
+                        <x-primary-button type="submit">Save Request</x-primary-button>
+                        <button type="button" wire:click="cancelComplaintForm" class="text-sm text-brand-slate hover:text-charcoal">Cancel</button>
+                    </div>
+                </form>
+            </div>
+        @endif
 
         {{-- New Task modal --}}
         @if ($showTaskForm)

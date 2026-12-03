@@ -25,11 +25,24 @@
                         <div class="flex items-start justify-between gap-4">
                             <div>
                                 <p class="font-medium text-charcoal">{{ $applicant->name }}</p>
-                                <p class="text-sm text-brand-slate">{{ $applicant->email }}</p>
+                                <p class="text-sm text-brand-slate">
+                                    {{ $applicant->email }}
+                                    @unless ($applicant->hasVerifiedEmail())
+                                        <span class="ml-1 text-xs text-warning">· email not verified yet</span>
+                                    @endunless
+                                </p>
                                 <p class="text-xs text-gray-400 mt-1">Applied {{ $applicant->created_at->diffForHumans() }}</p>
                             </div>
                             <div class="flex items-center gap-3 shrink-0">
-                                <button wire:click="approve({{ $applicant->id }})" wire:confirm="Approve {{ $applicant->name }} as a landlord?" class="text-success hover:underline text-sm font-medium">Approve</button>
+                                <button
+                                    wire:click="approve({{ $applicant->id }})"
+                                    wire:loading.attr="disabled"
+                                    wire:target="approve({{ $applicant->id }})"
+                                    wire:confirm="{{ $applicant->hasVerifiedEmail()
+                                        ? "Approve {$applicant->name} as a landlord?"
+                                        : "Approve {$applicant->name} as a landlord? Their email isn't verified yet, so they won't be able to log in until they confirm it — we'll email them a verification link instead of a login link." }}"
+                                    class="text-success hover:underline text-sm font-medium disabled:opacity-50"
+                                >Approve</button>
                                 @if ($rejectingApplicantId !== $applicant->id)
                                     <button wire:click="openRejectForm({{ $applicant->id }})" class="text-danger hover:underline text-sm font-medium">Reject</button>
                                 @endif
@@ -75,7 +88,7 @@
                                     <x-input-error :messages="$errors->get('rejectionReason')" class="mt-1" />
                                 </div>
                                 <div class="flex items-center gap-3">
-                                    <button wire:click="reject" wire:confirm="Reject {{ $applicant->name }}'s application and email them this reason?" class="text-sm text-white bg-danger rounded-md px-3 py-1.5 hover:opacity-90">Confirm Reject</button>
+                                    <button wire:click="reject" wire:loading.attr="disabled" wire:target="reject" wire:confirm="Reject {{ $applicant->name }}'s application and email them this reason?" class="text-sm text-white bg-danger rounded-md px-3 py-1.5 hover:opacity-90 disabled:opacity-50">Confirm Reject</button>
                                     <button type="button" wire:click="cancelRejectForm" class="text-sm text-brand-slate hover:text-charcoal">Cancel</button>
                                 </div>
                             </div>

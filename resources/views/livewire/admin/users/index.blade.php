@@ -25,7 +25,7 @@
                     <textarea wire:model="reason" rows="2" class="w-full rounded-md border-brand-border text-sm" placeholder="Why is this account being deactivated or suspended?"></textarea>
                     <x-input-error :messages="$errors->get('reason')" class="mt-1" />
                     <div class="flex gap-3">
-                        <button type="submit" class="text-xs font-medium text-danger hover:underline">Confirm</button>
+                        <button type="submit" wire:loading.attr="disabled" wire:target="confirmStatusChange" class="text-xs font-medium text-danger hover:underline disabled:opacity-50">Confirm</button>
                         <button type="button" wire:click="cancelStatusChange" class="text-xs font-medium text-brand-slate hover:underline">Cancel</button>
                     </div>
                 </form>
@@ -37,7 +37,7 @@
                     <textarea wire:model="reportReason" rows="2" class="w-full rounded-md border-brand-border text-sm" placeholder="What is the concern?"></textarea>
                     <x-input-error :messages="$errors->get('reportReason')" class="mt-1" />
                     <div class="flex gap-3">
-                        <button type="submit" class="text-xs font-medium text-danger hover:underline">Send Report</button>
+                        <button type="submit" wire:loading.attr="disabled" wire:target="submitReport" class="text-xs font-medium text-danger hover:underline disabled:opacity-50">Send Report</button>
                         <button type="button" wire:click="cancelReport" class="text-xs font-medium text-brand-slate hover:underline">Cancel</button>
                     </div>
                 </form>
@@ -92,7 +92,7 @@
                                         @if ($user->hasRole('manager'))
                                             <button wire:click="startReport({{ $user->id }})" class="text-warning hover:underline">Report to Landlord</button>
                                         @endif
-                                        <button wire:click="resetPassword({{ $user->id }})" wire:confirm="Reset this user's password?" class="text-brand-slate hover:text-navy">Reset Password</button>
+                                        <button wire:click="resetPassword({{ $user->id }})" wire:loading.attr="disabled" wire:target="resetPassword({{ $user->id }})" wire:confirm="Reset this user's password?" class="text-brand-slate hover:text-navy disabled:opacity-50">Reset Password</button>
                                     </td>
                                 </tr>
                             @empty

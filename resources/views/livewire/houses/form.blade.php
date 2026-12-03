@@ -96,7 +96,7 @@
                     </div>
 
                     <div class="flex items-center gap-3">
-                        <x-primary-button type="submit">Save House</x-primary-button>
+                        <x-primary-button type="submit" wire:loading.attr="disabled" wire:target="save">Save House</x-primary-button>
                         <a href="{{ route('manage.houses.index', $block) }}" wire:navigate class="text-sm text-brand-slate hover:text-brand-slate">Cancel</a>
                     </div>
                 </form>

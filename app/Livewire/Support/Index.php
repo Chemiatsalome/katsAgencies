@@ -37,6 +37,7 @@ class Index extends Component
         $this->reset(['category', 'subject', 'message']);
         $this->category = 'other';
         $this->showNewForm = true;
+        $this->expandedTicketId = null;
     }
 
     public function cancelNewForm(): void
@@ -52,15 +53,21 @@ class Index extends Component
             'message' => ['required', 'string', 'max:5000'],
         ]);
 
-        app(SupportTicketService::class)->create(Auth::user(), $data['category'], $data['subject'], $data['message']);
+        $ticket = app(SupportTicketService::class)->create(Auth::user(), $data['category'], $data['subject'], $data['message']);
 
         $this->showNewForm = false;
+        // Drop straight into the new conversation's thread, same as sending
+        // the first message in any chat app opens that chat.
+        $this->expandedTicketId = $ticket->id;
         session()->flash('status', 'Support ticket submitted — an admin will respond soon.');
     }
 
     public function toggleExpand(int $ticketId): void
     {
-        $this->expandedTicketId = $this->expandedTicketId === $ticketId ? null : $ticketId;
+        // A chat conversation list selects, it doesn't accordion-toggle —
+        // clicking the already-open conversation again should not close it.
+        $this->expandedTicketId = $ticketId;
+        $this->showNewForm = false;
         $this->replyBody = '';
     }
 
@@ -83,8 +90,11 @@ class Index extends Component
             ->with('replies.user')
             ->latest();
 
+        $tickets = $query->get();
+
         return view('livewire.support.index', [
-            'tickets' => $query->get(),
+            'tickets' => $tickets,
+            'selectedTicket' => $tickets->firstWhere('id', $this->expandedTicketId),
         ]);
     }
 }

@@ -47,10 +47,9 @@ class PaymentAllocationService
         // charge. Every writer that reaches this method (MpesaCallbackController,
         // Tenant\PayRent::submitOfflinePayment(), Payments\RecordPayment)
         // now serializes here, mirroring the identical lock
-        // DepositService::recordDeduction()/recordRefund() and
-        // DisbursementService::recordDisbursement() already take on their
-        // own owning row. Scoped to just this one tenancy — a payment on a
-        // different tenancy is never blocked by this.
+        // DepositService::recordDeduction()/recordRefund() already takes on
+        // its own owning row. Scoped to just this one tenancy — a payment on
+        // a different tenancy is never blocked by this.
         Tenancy::where('id', $tenancy->id)->lockForUpdate()->first();
 
         $remaining = $amount;

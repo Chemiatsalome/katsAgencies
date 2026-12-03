@@ -64,15 +64,37 @@
                             </select>
                             <x-input-error :messages="$errors->get('tenant_id')" class="mt-1" />
 
+                            <div class="mt-2">
+                                <p class="text-xs text-brand-slate">Not in the list above? Search by their full phone number or email to find a returning tenant from elsewhere on the platform.</p>
+                                <x-text-input type="text" wire:model.live.debounce.500ms="tenantSearch" placeholder="Full phone number or email…" class="mt-1 block w-full text-sm" />
+                                @if ($tenantSearch !== '' && $tenantSearchResults->isEmpty())
+                                    <p class="text-xs text-brand-slate mt-1">No match — enter the complete phone number or email.</p>
+                                @elseif ($tenantSearchResults->isNotEmpty())
+                                    <ul class="mt-1 border border-brand-border rounded-md divide-y divide-gray-100">
+                                        @foreach ($tenantSearchResults as $result)
+                                            <li>
+                                                <button type="button" wire:click="selectSearchedTenant({{ $result->id }})" class="w-full text-left px-3 py-2 text-sm hover:bg-offwhite">
+                                                    {{ $result->name }} ({{ $result->phone }})
+                                                </button>
+                                            </li>
+                                        @endforeach
+                                    </ul>
+                                @endif
+                            </div>
+
                             @if ($returningTenantHistory->isNotEmpty())
                                 <div class="mt-2 rounded-md bg-warning/10 border border-warning/30 text-charcoal text-sm px-4 py-3 space-y-2">
                                     <p class="font-medium">This tenant already has {{ $returningTenantHistory->count() }} {{ $returningTenantHistory->count() === 1 ? 'tenancy record' : 'tenancy records' }} in the system:</p>
                                     <ul class="list-disc list-inside text-xs text-brand-slate">
                                         @foreach ($returningTenantHistory as $past)
                                             <li>
-                                                {{ $past->house->block->property->name }}, {{ $past->house->house_number }}
-                                                — {{ $past->move_in_date->format('d M Y') }} to {{ $past->move_out_date?->format('d M Y') ?? ($past->lease_end_date?->format('d M Y') ?? 'present') }}
-                                                ({{ ucfirst(str_replace('_', ' ', $past->status)) }})
+                                                @if ($past->is_own_history)
+                                                    {{ $past->house->block->property->name }}, {{ $past->house->house_number }}
+                                                    — {{ $past->move_in_date->format('d M Y') }} to {{ $past->move_out_date?->format('d M Y') ?? ($past->lease_end_date?->format('d M Y') ?? 'present') }}
+                                                    ({{ ucfirst(str_replace('_', ' ', $past->status)) }})
+                                                @else
+                                                    A tenancy with another landlord on this platform (details not shown).
+                                                @endif
                                             </li>
                                         @endforeach
                                     </ul>
@@ -233,7 +255,7 @@
                     @endif
 
                     <div class="flex items-center gap-3">
-                        <x-primary-button type="submit">Add Tenant</x-primary-button>
+                        <x-primary-button type="submit" wire:loading.attr="disabled" wire:target="save">Add Tenant</x-primary-button>
                         <a href="{{ route('manage.tenants.index') }}" wire:navigate class="text-sm text-brand-slate hover:text-brand-slate">Cancel</a>
                     </div>
                 </form>

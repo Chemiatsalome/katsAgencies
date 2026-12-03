@@ -56,6 +56,12 @@ class Form extends Component
 
     public bool $acknowledgeReturningTenant = false;
 
+    // Cross-landlord returning-tenant search — see tenantSearchResults()'s
+    // own docblock for why this exists as a deliberate, specific-criterion
+    // lookup rather than availableTenants() ever loading the platform's
+    // whole tenant directory.
+    public string $tenantSearch = '';
+
     public function mount(): void
     {
         $this->authorize('create', Tenancy::class);
@@ -115,14 +121,41 @@ class Form extends Component
         $this->acknowledgeReturningTenant = false;
     }
 
-    /** Any tenancy this tenant has ever had, active or ended — flagged so the landlord gets a chance to confirm this is intentional (e.g. re-adding someone whose previous tenancy already ended) rather than a duplicate pick. */
+    /** Picks a tenantSearchResults() match without the landlord needing to copy an id by hand. */
+    public function selectSearchedTenant(int $tenantId): void
+    {
+        $this->tenant_id = $tenantId;
+        $this->tenantSearch = '';
+        $this->updatedTenantId();
+    }
+
+    /**
+     * Any tenancy this tenant has ever had, active or ended — flagged so the
+     * landlord gets a chance to confirm this is intentional (e.g. re-adding
+     * someone whose previous tenancy already ended) rather than a duplicate
+     * pick. Tenant has no landlord_id (shared identity across landlords is
+     * intentional — see TenancyProvisioningService/the "returning tenant"
+     * flow itself), but that never meant a DIFFERENT landlord's property
+     * name, address, dates and status belonged on screen just because the
+     * same person is being picked. Each row is flagged is_own_history so
+     * the view can show full detail only for this viewing landlord's own
+     * tenancies and a bare count for anyone else's — the warning still
+     * fires either way, so legitimate reuse is unaffected.
+     */
     private function returningTenantHistory(): \Illuminate\Support\Collection
     {
         if ($this->newTenant || ! $this->tenant_id) {
             return collect();
         }
 
-        return Tenant::find($this->tenant_id)?->tenancies()->with('house.block.property')->latest('move_in_date')->get() ?? collect();
+        $landlordId = Auth::user()->landlordId();
+
+        return Tenant::find($this->tenant_id)?->tenancies()->with('house.block.property')->latest('move_in_date')->get()
+            ->map(function (Tenancy $tenancy) use ($landlordId) {
+                $tenancy->is_own_history = $landlordId !== null && $tenancy->house?->block?->property?->landlord_id === $landlordId;
+
+                return $tenancy;
+            }) ?? collect();
     }
 
     private function syncRentFromHouse(): void
@@ -256,15 +289,89 @@ class Form extends Component
             $housesQuery->whereHas('block', fn ($q) => $q->where('property_id', $this->property_id));
         }
 
-        $tenantsQuery = Tenant::orderBy('name');
-
         return view('livewire.tenancies.form', [
             'properties' => $properties,
             'blocks' => $blocks,
             'availableHouses' => $housesQuery->get(),
-            'availableTenants' => $tenantsQuery->get(),
+            // Security audit follow-up, SA-8: this used to be
+            // Tenant::orderBy('name')->get() — every tenant on the whole
+            // platform, name and phone, loaded unconditionally. Defaults to
+            // this landlord's own known tenants; a cross-landlord returning
+            // tenant is now only reachable through tenantSearchResults()'s
+            // own deliberate, specific-criterion lookup below.
+            'availableTenants' => $this->availableTenants($user),
+            'tenantSearchResults' => $this->tenantSearchResults(),
             'returningTenantHistory' => $this->returningTenantHistory(),
             'depositPresetOptions' => $this->depositPresetOptions(),
         ]);
+    }
+
+    /**
+     * The landlord's own known tenants, plus — only if one is already
+     * selected via tenantSearchResults() — that single cross-landlord
+     * tenant's name/phone, so the <select> below reflects the selection
+     * instead of appearing blank. Never adds anyone who isn't already the
+     * active selection.
+     */
+    private function availableTenants(\App\Models\User $user): \Illuminate\Support\Collection
+    {
+        $tenants = Tenant::accessibleBy($user)->orderBy('name')->get();
+
+        if ($this->tenant_id && ! $tenants->contains('id', $this->tenant_id)) {
+            $selected = Tenant::select(['id', 'name', 'phone'])->find($this->tenant_id);
+
+            if ($selected) {
+                $tenants->push($selected);
+            }
+        }
+
+        return $tenants;
+    }
+
+    /**
+     * A deliberate, specific-criterion lookup for the one legitimate case
+     * availableTenants() above no longer covers: a genuinely returning
+     * tenant whose only prior relationship was with a *different* landlord.
+     * Requires a near-complete phone number or an exact email — short/
+     * partial input returns nothing, so this can never be used to browse
+     * or enumerate the platform's tenant directory the way the old
+     * unconditional query could. Results carry only name + phone, the
+     * minimum needed to confirm "is this the right person" — no tenancy,
+     * property, rent or deposit data (that stays behind
+     * returningTenantHistory()'s own is_own_history gate once a result is
+     * actually selected).
+     *
+     * @return \Illuminate\Support\Collection<int, Tenant>
+     */
+    private function tenantSearchResults(): \Illuminate\Support\Collection
+    {
+        $term = trim($this->tenantSearch);
+
+        if ($term === '') {
+            return collect();
+        }
+
+        $query = Tenant::query()->select(['id', 'name', 'phone']);
+
+        if (str_contains($term, '@')) {
+            if (! filter_var($term, FILTER_VALIDATE_EMAIL)) {
+                return collect();
+            }
+
+            $query->where('email', $term);
+        } else {
+            $digits = preg_replace('/\D+/', '', $term);
+
+            // Kenyan numbers are 9-10 significant digits — anything
+            // shorter is treated as "not specific enough" rather than a
+            // wildcard substring search.
+            if (strlen($digits) < 9) {
+                return collect();
+            }
+
+            $query->where('phone', 'like', '%'.$digits.'%');
+        }
+
+        return $query->orderBy('name')->limit(5)->get();
     }
 }

@@ -95,7 +95,17 @@ class Manager extends Component
         $this->authorize('create', Document::class);
 
         $this->validate([
-            'file' => ['required', 'file', 'max:10240', 'mimes:pdf,jpg,jpeg,png,doc,docx'],
+            // extensions, not mimes — mimes content-sniffs via PHP's
+            // fileinfo extension, and a genuine .docx (itself just a zip
+            // container) very commonly sniffs as application/zip rather
+            // than the OOXML wordprocessing type, silently rejecting real
+            // Word uploads with no obvious explanation (confirmed on this
+            // server: mime_content_type() on a validly-structured .docx
+            // returns "application/zip"). extensions checks the uploaded
+            // filename instead, which is what the uploader actually
+            // controls and expects to be checked — still guarded against a
+            // disguised executable via Laravel's own shouldBlockPhpUpload().
+            'file' => ['required', 'file', 'max:10240', 'extensions:pdf,jpg,jpeg,png,doc,docx'],
             'category' => ['required', 'string', 'in:'.implode(',', array_keys(self::UPLOADABLE_CATEGORIES))],
         ]);
 
