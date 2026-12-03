@@ -3,7 +3,6 @@
 namespace App\Livewire\Finance;
 
 use App\Models\Property;
-use App\Services\DisbursementService;
 use App\Services\PaymentGatewayService;
 use App\Services\PropertyFinanceService;
 use App\Services\RentScheduleService;
@@ -57,8 +56,6 @@ class Overview extends Component
             ];
         });
 
-        $disbursements = app(DisbursementService::class);
-
         return view('livewire.finance.overview', [
             'properties' => $properties,
             'months' => $months,
@@ -67,13 +64,12 @@ class Overview extends Component
             'netCashflow' => $months->sum('net'),
             'outstanding' => $service->outstanding($tenancyIds),
             'totalMpesaCollected' => $months->sum('mpesa'),
-            // All-time, not scoped to the property filter or the 6-month
-            // window above — disbursement is a landlord-level running
-            // balance between Kats and the landlord, not per-property.
-            'allTimeMpesaCollected' => $disbursements->collectedViaMpesa($landlordId),
-            'allTimeCollectedDirectly' => $disbursements->collectedDirectly($landlordId),
-            'heldPendingDisbursement' => $disbursements->owed($landlordId),
-            'daysUntilNextRelease' => $disbursements->daysUntilNextRelease(),
+            // All-time, respecting the property filter like every other
+            // figure on this page — Kats never holds direct-collection
+            // money, so (unlike the discontinued platform-mode balance this
+            // replaced) there's no landlord-wide running balance to keep
+            // separate from the property filter any more.
+            'allTimeCollectedDirectly' => $service->collectedDirectlyAllTime($tenancyIds),
             'directCollectionConfigured' => app(PaymentGatewayService::class)->isDirectlyConfigured($landlordId),
             // Same discontinued-method check as Settings\Index — a landlord
             // still holding the legacy 'platform' value needs the same

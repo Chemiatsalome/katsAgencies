@@ -5,7 +5,6 @@ namespace App\Services;
 use App\Models\AppNotification;
 use App\Models\Complaint;
 use App\Models\DepositDeduction;
-use App\Models\Disbursement;
 use App\Models\DueDayChangeRequest;
 use App\Models\LateFeeWaiverRequest;
 use App\Models\MaintenanceTask;
@@ -99,24 +98,19 @@ class PendingActionsService
         return Payment::awaitingConfirmation()->whereHas('tenancy', fn ($q) => $q->accessibleBy($user))->count();
     }
 
-    /**
-     * Payouts this landlord has been told about but hasn't yet confirmed or
-     * disputed. Landlord-only, like the rest of the financial module —
-     * Finance Overview and My Payouts are never delegable to a manager.
-     */
-    public function payoutsAwaitingLandlordConfirmationCount(User $user): int
+    /** Subscription payments a landlord has submitted a reference for but no admin has verified/rejected yet. */
+    public function subscriptionPaymentsAwaitingVerificationCount(): int
     {
-        if (! $user->hasRole('landlord')) {
-            return 0;
-        }
-
-        return Disbursement::where('landlord_id', $user->id)->awaitingConfirmation()->count();
+        return \App\Models\SubscriptionPayment::awaitingVerification()->count();
     }
 
-    /** Disputed payouts across every landlord — the admin side's own to-do list for reconciliation. */
-    public function disbursementsNeedingAttentionCount(): int
+    /** Published announcements addressed to this landlord that still need acknowledging. */
+    public function unacknowledgedAnnouncementsCount(User $user): int
     {
-        return Disbursement::disputed()->count();
+        return \App\Models\AnnouncementRecipient::where('user_id', $user->id)
+            ->whereNull('acknowledged_at')
+            ->whereHas('announcement', fn ($q) => $q->where('status', 'published')->where('requires_acknowledgement', true))
+            ->count();
     }
 
     /** Unread notifications for a landlord/manager — mirrors app/Livewire/NotificationBell.php. */

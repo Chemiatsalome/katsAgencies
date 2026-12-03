@@ -23,8 +23,9 @@
                         <h3 class="font-semibold text-charcoal">Choose a new way to collect rent</h3>
                         <p class="mt-1 text-sm leading-6 text-brand-slate">
                             Kats Agencies no longer collects or holds rental payments on behalf of landlords. Please choose
-                            Manual Tracking or Direct to My Own M-Pesa to keep collecting rent online. Any balance already
-                            collected for you before this change is still shown below and will still be paid out.
+                            Manual Tracking or Direct to My Own M-Pesa to keep collecting rent online. If you have a
+                            balance from before this change that hasn't been paid out to you, contact Kats support to
+                            arrange it.
                         </p>
                         <a href="{{ route('manage.settings.index', ['tab' => 'payout']) }}" wire:navigate class="mt-2 inline-flex text-sm font-semibold text-navy hover:underline">
                             Choose a collection method →
@@ -41,45 +42,26 @@
             </div>
 
             <div class="bg-white shadow-sm rounded-lg border border-brand-border p-5">
-                <h3 class="text-sm font-semibold text-charcoal">M-Pesa Collections</h3>
+                <h3 class="text-sm font-semibold text-charcoal">Direct M-Pesa Collection</h3>
 
                 @if ($directCollectionConfigured)
                     <p class="text-xs text-brand-slate mt-1 mb-4">
-                        You're on <strong>Direct Collection</strong>, so tenant M-Pesa payments go straight into your own account.
-                        Kats never holds this money, so there's nothing pending disbursement on it.
+                        You're on <strong>Direct Collection</strong>, so tenant M-Pesa payments go straight into your own
+                        account. Kats never holds or processes this money.
                     </p>
                 @else
                     <p class="text-xs text-brand-slate mt-1 mb-4">
-                        Kats no longer collects rent via M-Pesa on your behalf — set up
+                        Set up
                         <a href="{{ route('manage.settings.index', ['tab' => 'payout']) }}" wire:navigate class="text-teal hover:underline">Direct Collection</a> in Settings
-                        so M-Pesa payments go straight into your own account, or keep recording payments manually.
-                        @if ($heldPendingDisbursement > 0)
-                            Any balance already collected for you before this change is still shown below and will still be paid out.
-                        @endif
+                        so tenant M-Pesa payments go straight into your own account, or keep recording payments manually.
                     </p>
                 @endif
 
                 <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
-                    @if ($allTimeCollectedDirectly > 0)
-                        <div>
-                            <div class="text-xs text-brand-slate">Collected Directly (all time)</div>
-                            <div class="text-lg font-semibold text-charcoal">KSh {{ number_format($allTimeCollectedDirectly, 2) }}</div>
-                        </div>
-                    @endif
                     <div>
-                        <div class="text-xs text-brand-slate">Collected via Kats Paybill (all time)</div>
-                        <div class="text-lg font-semibold text-charcoal">KSh {{ number_format($allTimeMpesaCollected, 2) }}</div>
+                        <div class="text-xs text-brand-slate">Collected Directly (all time)</div>
+                        <div class="text-lg font-semibold text-charcoal">KSh {{ number_format($allTimeCollectedDirectly, 2) }}</div>
                     </div>
-                    <div>
-                        <div class="text-xs text-brand-slate">Still Held by Kats</div>
-                        <div class="text-lg font-semibold {{ $heldPendingDisbursement > 0 ? 'text-warning' : 'text-charcoal' }}">KSh {{ number_format($heldPendingDisbursement, 2) }}</div>
-                    </div>
-                    @if ($heldPendingDisbursement > 0)
-                        <div>
-                            <div class="text-xs text-brand-slate">Days to Next Release</div>
-                            <div class="text-lg font-semibold text-charcoal">{{ $daysUntilNextRelease === 0 ? 'Today' : $daysUntilNextRelease }}</div>
-                        </div>
-                    @endif
                 </div>
             </div>
 
