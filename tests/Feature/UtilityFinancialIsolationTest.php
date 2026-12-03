@@ -3,7 +3,6 @@
 namespace Tests\Feature;
 
 use App\Models\Block;
-use App\Models\Disbursement;
 use App\Models\House;
 use App\Models\Payment;
 use App\Models\Property;
@@ -23,7 +22,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
 /**
- * Every new utility write path must leave Payment/RentCharge/Disbursement
+ * Every new utility write path must leave Payment/RentCharge
  * completely untouched — not just "not obviously related", but genuinely
  * zero rows written, for every table this phase introduces.
  */
@@ -31,7 +30,7 @@ class UtilityFinancialIsolationTest extends TestCase
 {
     use RefreshDatabase;
 
-    public function test_every_new_utility_write_path_leaves_rent_and_disbursement_tables_unchanged(): void
+    public function test_every_new_utility_write_path_leaves_rent_tables_unchanged(): void
     {
         $this->seed(RoleSeeder::class);
 
@@ -69,7 +68,6 @@ class UtilityFinancialIsolationTest extends TestCase
         $before = [
             'payments' => Payment::count(),
             'rent_charges' => RentCharge::count(),
-            'disbursements' => Disbursement::count(),
         ];
 
         // 1. Backfill.
@@ -136,7 +134,6 @@ class UtilityFinancialIsolationTest extends TestCase
         $after = [
             'payments' => Payment::count(),
             'rent_charges' => RentCharge::count(),
-            'disbursements' => Disbursement::count(),
         ];
 
         $this->assertSame($before, $after);

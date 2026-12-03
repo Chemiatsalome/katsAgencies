@@ -12,10 +12,9 @@ use Spatie\Activitylog\Traits\LogsActivity;
 
 /**
  * A landlord's record that a water allocation was paid outside Kats.
- * Deliberately has no relationship to Payment, RentCharge, deposits or
- * Disbursement — see the Utilities architecture assessment's financial-
- * isolation requirement. No gateway, no M-Pesa; this is a manual record
- * only.
+ * Deliberately has no relationship to Payment, RentCharge or deposits — see
+ * the Utilities architecture assessment's financial-isolation requirement.
+ * No gateway, no M-Pesa; this is a manual record only.
  */
 #[Fillable([
     'utility_tenant_allocation_id', 'amount_paid', 'payment_date', 'recorded_by', 'notes',
