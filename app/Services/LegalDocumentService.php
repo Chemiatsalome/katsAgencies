@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\LegalDocument;
 use App\Models\User;
+use App\Support\LegalDocumentSanitizer;
 use InvalidArgumentException;
 use RuntimeException;
 
@@ -22,7 +23,7 @@ class LegalDocumentService
         $this->guardType($type);
         $this->guardVersionIsUnique($type, $version);
 
-        $document = LegalDocument::createDraft($type, $version, $content, $effectiveDate, $author->id);
+        $document = LegalDocument::createDraft($type, $version, LegalDocumentSanitizer::clean($content), $effectiveDate, $author->id);
 
         activity()
             ->causedBy($author)
@@ -43,7 +44,7 @@ class LegalDocumentService
             $this->guardVersionIsUnique($document->type, $version);
         }
 
-        $document->updateDraftContent($version, $content, $effectiveDate);
+        $document->updateDraftContent($version, LegalDocumentSanitizer::clean($content), $effectiveDate);
 
         activity()
             ->causedBy($editor)
@@ -86,6 +87,11 @@ class LegalDocumentService
             throw new InvalidArgumentException('A document with no content cannot be published.');
         }
 
+        $issues = $this->readinessIssues($document);
+        if ($issues !== []) {
+            throw new InvalidArgumentException('This version cannot be published yet: '.implode(' ', $issues));
+        }
+
         $document->publishDraft($publisher->id);
 
         activity()
@@ -95,6 +101,43 @@ class LegalDocumentService
             ->log("Published {$this->typeLabel($document->type)} version {$document->version}, effective {$document->effective_date->toDateString()}.");
 
         return $document->refresh();
+    }
+
+    /**
+     * Section 5 of the admin-experience task: outstanding
+     * "[CONFIRM: ...]" markers (left by PrivacyPolicyDraftSeeder, the
+     * Privacy Policy template, or typed by an admin) and any unresolved
+     * "{{token}}" placeholder that isn't one of the real supported
+     * contracting-entity tokens (a typo, or a token that doesn't exist)
+     * must both block publication — either would otherwise render
+     * literally on the public page. An empty return means the review
+     * screen shows nothing to resolve; it is NOT a legal-compliance
+     * check and must never be presented as one (see the admin UI's own
+     * caption).
+     *
+     * @return string[]
+     */
+    public function readinessIssues(LegalDocument $document): array
+    {
+        $issues = [];
+        $content = (string) $document->content;
+
+        if (preg_match_all('/\[CONFIRM:[^\]]*\]/i', $content, $matches) > 0) {
+            $count = count($matches[0]);
+            $issues[] = $count === 1
+                ? 'There is 1 unresolved "[CONFIRM: ...]" marker in the content.'
+                : "There are {$count} unresolved \"[CONFIRM: ...]\" markers in the content.";
+        }
+
+        $known = array_merge(array_keys(LegalDocument::snapshotContractingEntity()), ['version', 'effective_date']);
+        preg_match_all('/\{\{\s*([a-z_]+)\s*\}\}/', $content, $tokenMatches);
+        $unknown = array_unique(array_diff($tokenMatches[1] ?? [], $known));
+
+        if ($unknown !== []) {
+            $issues[] = 'Unrecognised template variable(s) that will never be replaced: '.implode(', ', array_map(fn ($t) => '{{'.$t.'}}', $unknown)).'.';
+        }
+
+        return $issues;
     }
 
     private function guardType(string $type): void

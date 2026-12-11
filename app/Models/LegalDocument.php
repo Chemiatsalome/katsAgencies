@@ -120,7 +120,30 @@ class LegalDocument extends Model
     }
 
     /**
-     * The one currently *effective* published version of a given document
+     * A sensible next version string for "start a revision from the
+     * current published version" — the admin can always override it, so
+     * this only has to be a reasonable default, never authoritative.
+     * Bumps the minor component of the latest PUBLISHED version
+     * ("1.2" -> "1.3"); falls back to appending ".1" for anything that
+     * doesn't match the plain "major.minor" shape (e.g. a one-off
+     * "1.2-rc"), and to "1.0" when this type has never been published.
+     */
+    public static function suggestNextVersion(string $type): string
+    {
+        $latest = static::published()->ofType($type)->latest('id')->first();
+
+        if (! $latest) {
+            return '1.0';
+        }
+
+        if (preg_match('/^(\d+)\.(\d+)$/', $latest->version, $m)) {
+            return $m[1].'.'.((int) $m[2] + 1);
+        }
+
+        return $latest->version.'.1';
+    }
+
+    /** The one currently *effective* published version of a given document
      * type — what every new registration/listing acceptance is checked
      * against, what a changed-version-mid-workflow comparison (Section 5)
      * is checked against, and what the public legal page renders.
@@ -288,14 +311,38 @@ class LegalDocument extends Model
     {
         $entity = $this->contracting_entity ?: static::snapshotContractingEntity();
 
-        $tokens = array_merge($entity, [
+        return static::interpolate((string) $this->content, array_merge($entity, [
             'version' => $this->version,
             'effective_date' => $this->effectiveDateForDisplay()->format('d F Y'),
+        ]));
+    }
+
+    /**
+     * Live preview for content that isn't a saved row yet at all — the
+     * admin editor's "Preview" tab (Section 4), shown while drafting
+     * before the first Save Draft. Always against the CURRENT live
+     * config('legal.*'), since there is no frozen snapshot to fall back
+     * to and none should be implied; the real, permanent snapshot is only
+     * ever taken at actual publish time (publishDraft()).
+     */
+    public static function previewRender(string $content, string $version = '', ?string $effectiveDate = null): string
+    {
+        $tokens = array_merge(static::snapshotContractingEntity(), [
+            'version' => $version,
+            'effective_date' => $effectiveDate
+                ? \Illuminate\Support\Carbon::parse($effectiveDate)->format('d F Y')
+                : '',
         ]);
 
+        return static::interpolate($content, $tokens);
+    }
+
+    /** @param array<string, mixed> $tokens */
+    private static function interpolate(string $content, array $tokens): string
+    {
         return preg_replace_callback('/\{\{\s*([a-z_]+)\s*\}\}/', function ($matches) use ($tokens) {
             return $tokens[$matches[1]] ?? $matches[0];
-        }, (string) $this->content);
+        }, $content);
     }
 
     /** Africa/Nairobi (or config('legal.display_timezone')) — storage stays UTC; see config/legal.php's own docblock. */

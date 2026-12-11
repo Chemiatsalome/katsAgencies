@@ -6,7 +6,9 @@ use App\Livewire\Admin\Settings\LegalDocuments;
 use App\Models\LegalDocument;
 use App\Models\User;
 use App\Services\LegalDocumentService;
+use App\Support\LegalDocumentTemplates;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use InvalidArgumentException;
 use Livewire\Livewire;
 use Spatie\Activitylog\Models\Activity;
 use Spatie\Permission\Models\Role;
@@ -61,7 +63,7 @@ class LegalDocumentManagementTest extends TestCase
 
         Livewire::actingAs($admin)->test(LegalDocuments::class)
             ->set('activeType', LegalDocument::TYPE_PRIVACY_POLICY)
-            ->call('startNewDraft')
+            ->call('pickStart', 'blank')
             ->set('version', '1.0-draft')
             ->set('effective_date', now()->toDateString())
             ->set('content', '<p>Draft privacy content</p>')
@@ -214,5 +216,217 @@ class LegalDocumentManagementTest extends TestCase
             ->call('setView', 'acceptances')
             ->assertSee($landlord->name)
             ->assertSee($currentTerms->version);
+    }
+
+    public function test_suggested_next_version_bumps_the_minor_component_of_the_latest_published_version(): void
+    {
+        $this->seed();
+
+        // Terms v1.2 is seeded (LegalDocumentSeeder) → bump to 1.3.
+        $this->assertSame('1.3', LegalDocument::suggestNextVersion(LegalDocument::TYPE_TERMS));
+
+        // Privacy Policy has only a draft (0.1-draft), never published → no "current" to bump from.
+        $this->assertSame('1.0', LegalDocument::suggestNextVersion(LegalDocument::TYPE_PRIVACY_POLICY));
+    }
+
+    public function test_suggested_next_version_appends_a_point_release_when_the_latest_version_is_not_a_plain_major_minor_number(): void
+    {
+        $this->seed();
+        $admin = User::role('admin')->firstOrFail();
+
+        $oneOff = app(LegalDocumentService::class)->createDraft(
+            LegalDocument::TYPE_PRIVACY_POLICY, '2.0-rc', '<p>x</p>', now()->toDateString(), $admin
+        );
+        app(LegalDocumentService::class)->publish($oneOff, $admin);
+
+        $this->assertSame('2.0-rc.1', LegalDocument::suggestNextVersion(LegalDocument::TYPE_PRIVACY_POLICY));
+    }
+
+    public function test_starting_a_draft_from_the_current_version_copies_its_content_and_suggests_the_next_version_without_touching_the_original(): void
+    {
+        $this->seed();
+        $admin = User::role('admin')->firstOrFail();
+        $currentTerms = LegalDocument::current(LegalDocument::TYPE_TERMS);
+
+        Livewire::actingAs($admin)->test(LegalDocuments::class)
+            ->set('activeType', LegalDocument::TYPE_TERMS)
+            ->call('pickStart', 'current')
+            ->assertSet('content', $currentTerms->content)
+            ->assertSet('version', '1.3')
+            ->assertSet('showDraftForm', true)
+            ->call('saveDraft')
+            ->assertHasNoErrors();
+
+        $newDraft = LegalDocument::ofType(LegalDocument::TYPE_TERMS)->where('version', '1.3')->firstOrFail();
+        $this->assertTrue($newDraft->isDraft());
+        // Saving always re-sanitises content (LegalDocumentSanitizer normalises things like
+        // self-closing tags), so compare against that same normalisation rather than the
+        // original row's raw bytes — the meaningful assertion is that the wording was copied,
+        // not re-typed or regenerated.
+        $this->assertSame(
+            \App\Support\LegalDocumentSanitizer::clean($currentTerms->content),
+            $newDraft->content
+        );
+
+        // The original published row is untouched: same id still current, still immutable.
+        $currentTerms->refresh();
+        $this->assertTrue($currentTerms->isPublished());
+        $this->assertSame($currentTerms->id, LegalDocument::current(LegalDocument::TYPE_TERMS)->id);
+    }
+
+    public function test_starting_a_draft_from_a_template_prepopulates_the_predefined_starter_content(): void
+    {
+        $this->seed();
+        $admin = User::role('admin')->firstOrFail();
+
+        Livewire::actingAs($admin)->test(LegalDocuments::class)
+            ->set('activeType', LegalDocument::TYPE_PRIVACY_POLICY)
+            ->call('pickStart', 'template')
+            ->assertSet('content', LegalDocumentTemplates::contentFor(LegalDocument::TYPE_PRIVACY_POLICY))
+            ->assertSet('showDraftForm', true);
+    }
+
+    public function test_starting_a_blank_draft_leaves_the_content_empty(): void
+    {
+        $this->seed();
+        $admin = User::role('admin')->firstOrFail();
+
+        Livewire::actingAs($admin)->test(LegalDocuments::class)
+            ->set('activeType', LegalDocument::TYPE_TERMS)
+            ->call('pickStart', 'blank')
+            ->assertSet('content', '')
+            ->assertSet('showDraftForm', true);
+    }
+
+    public function test_unsafe_markup_is_stripped_from_draft_content_on_save(): void
+    {
+        $this->seed();
+        $admin = User::role('admin')->firstOrFail();
+
+        $document = app(LegalDocumentService::class)->createDraft(
+            LegalDocument::TYPE_PRIVACY_POLICY,
+            '1.0-draft',
+            '<p onclick="alert(1)">Hello <script>alert(1)</script><a href="javascript:alert(1)">link</a></p>',
+            now()->toDateString(),
+            $admin
+        );
+
+        $this->assertStringNotContainsString('<script', $document->content);
+        $this->assertStringNotContainsString('onclick', $document->content);
+        $this->assertStringNotContainsString('javascript:', $document->content);
+        $this->assertStringContainsString('Hello', $document->content);
+    }
+
+    public function test_unsafe_markup_is_also_stripped_when_an_existing_draft_is_updated(): void
+    {
+        $this->seed();
+        $admin = User::role('admin')->firstOrFail();
+
+        $document = app(LegalDocumentService::class)->createDraft(
+            LegalDocument::TYPE_PRIVACY_POLICY, '1.0-draft', '<p>Safe</p>', now()->toDateString(), $admin
+        );
+
+        app(LegalDocumentService::class)->updateDraft(
+            $document, $document->version, '<p>Edited<img src="x" onerror="alert(1)"></p>', now()->toDateString(), $admin
+        );
+
+        $this->assertStringNotContainsString('onerror', $document->refresh()->content);
+    }
+
+    public function test_publishing_is_blocked_while_an_unresolved_confirm_marker_remains_in_the_content(): void
+    {
+        $this->seed();
+        $admin = User::role('admin')->firstOrFail();
+
+        $document = app(LegalDocumentService::class)->createDraft(
+            LegalDocument::TYPE_PRIVACY_POLICY,
+            '1.0-draft',
+            '<p>Some policy text. [CONFIRM: retention schedule not yet confirmed.]</p>',
+            now()->toDateString(),
+            $admin
+        );
+
+        $this->assertNotEmpty(app(LegalDocumentService::class)->readinessIssues($document));
+
+        $this->expectException(InvalidArgumentException::class);
+        app(LegalDocumentService::class)->publish($document, $admin);
+    }
+
+    public function test_publishing_is_blocked_while_an_unrecognised_template_variable_remains_in_the_content(): void
+    {
+        $this->seed();
+        $admin = User::role('admin')->firstOrFail();
+
+        $document = app(LegalDocumentService::class)->createDraft(
+            LegalDocument::TYPE_PRIVACY_POLICY,
+            '1.0-draft',
+            '<p>Operated by {{business_name}}, contact {{not_a_real_token}}.</p>',
+            now()->toDateString(),
+            $admin
+        );
+
+        $issues = app(LegalDocumentService::class)->readinessIssues($document);
+        $this->assertNotEmpty($issues);
+        $this->assertStringContainsString('not_a_real_token', $issues[0] ?? implode(' ', $issues));
+
+        $this->expectException(InvalidArgumentException::class);
+        app(LegalDocumentService::class)->publish($document, $admin);
+    }
+
+    public function test_a_document_with_only_recognised_tokens_and_no_confirm_markers_has_no_readiness_issues_and_can_be_published(): void
+    {
+        $this->seed();
+        $admin = User::role('admin')->firstOrFail();
+
+        $document = app(LegalDocumentService::class)->createDraft(
+            LegalDocument::TYPE_PRIVACY_POLICY,
+            '1.0-draft',
+            '<p>Operated by {{business_name}}, version {{version}}, effective {{effective_date}}.</p>',
+            now()->toDateString(),
+            $admin
+        );
+
+        $this->assertSame([], app(LegalDocumentService::class)->readinessIssues($document));
+
+        app(LegalDocumentService::class)->publish($document, $admin);
+        $this->assertTrue($document->refresh()->isPublished());
+    }
+
+    public function test_the_admin_publish_review_screen_shows_outstanding_issues_and_cannot_be_confirmed_until_they_are_resolved(): void
+    {
+        $this->seed();
+        $admin = User::role('admin')->firstOrFail();
+
+        $document = app(LegalDocumentService::class)->createDraft(
+            LegalDocument::TYPE_PRIVACY_POLICY,
+            '1.0-draft',
+            '<p>[CONFIRM: something still open.]</p>',
+            now()->toDateString(),
+            $admin
+        );
+
+        Livewire::actingAs($admin)->test(LegalDocuments::class)
+            ->set('activeType', LegalDocument::TYPE_PRIVACY_POLICY)
+            ->call('reviewPublish', $document->id)
+            ->assertSet('reviewPublishId', $document->id)
+            ->assertSee('unresolved')
+            ->call('publish', $document->id);
+
+        $this->assertTrue($document->refresh()->isDraft(), 'The service-layer readiness check must still block publish even if the UI action is invoked directly.');
+    }
+
+    public function test_switching_the_editor_from_html_source_back_to_visual_mode_resynchronises_the_rich_text_editor_with_the_latest_content(): void
+    {
+        $this->seed();
+        $admin = User::role('admin')->firstOrFail();
+
+        Livewire::actingAs($admin)->test(LegalDocuments::class)
+            ->set('activeType', LegalDocument::TYPE_TERMS)
+            ->call('pickStart', 'blank')
+            ->call('setEditorMode', 'html')
+            ->set('content', '<p>Typed directly into HTML source</p>')
+            ->call('setEditorMode', 'visual')
+            ->assertDispatched('legal-editor-resync', html: '<p>Typed directly into HTML source</p>')
+            ->assertSet('content', '<p>Typed directly into HTML source</p>');
     }
 }

@@ -1,5 +1,6 @@
 import intlTelInput from 'intl-tel-input/intlTelInputWithUtils';
 import 'intl-tel-input/styles';
+import Quill from 'quill';
 
 import { beginRequest, initGlobalLoadingIndicator } from './global-loading';
 
@@ -107,6 +108,87 @@ const TICK = '#64748B';
 })();
 
 document.addEventListener('alpine:init', () => {
+    // Admin Legal & Compliance document editor (resources/css/app.css
+    // styles the ".legal-editor" classes this renders). Quill, not Trix
+    // or a hand-rolled contenteditable: this app has no editor dependency
+    // yet, Quill's own toolbar directly covers every control Section 4 of
+    // the admin-experience task asked for (headings, bold/italic/
+    // underline, ordered/bullet lists, links) without extra plugins, it
+    // emits/accepts plain semantic HTML (matching how legal document
+    // content is already stored — see LegalDocument::content), and it's
+    // actively maintained (2.x, 2024+) — unlike several lighter
+    // alternatives that were considered and are effectively abandoned.
+    //
+    // The container this mounts into lives inside a `wire:ignore` block
+    // (see legal-documents.blade.php) and is only ever removed from the
+    // DOM when the whole draft form itself closes/reopens (showDraftForm
+    // toggling in App\Livewire\Admin\Settings\LegalDocuments) — switching
+    // between the Visual/HTML/Preview tabs purely toggles CSS visibility
+    // server-side, so this init() runs once per form opening, not once
+    // per tab click, and Quill's own internal state survives every
+    // Livewire roundtrip in between undisturbed.
+    window.Alpine.data('legalDocumentEditor', ({ contentProperty, initialContent }) => ({
+        quill: null,
+        _resyncHandler: null,
+
+        init() {
+            this.quill = new Quill(this.$refs.editor, {
+                theme: 'snow',
+                placeholder: 'Start writing the document…',
+                modules: {
+                    toolbar: [
+                        [{ header: [2, 3, false] }],
+                        ['bold', 'italic', 'underline'],
+                        [{ list: 'ordered' }, { list: 'bullet' }],
+                        ['link'],
+                        ['clean'],
+                    ],
+                },
+            });
+
+            if (initialContent) {
+                this.quill.clipboard.dangerouslyPasteHTML(initialContent);
+            }
+
+            // Deferred (3rd arg false), same convention as
+            // locationAutocomplete below — every keystroke updates the
+            // Livewire property locally without a network round trip; the
+            // real save only happens on the form's own explicit submit.
+            this.quill.on('text-change', () => {
+                this.$wire.set(contentProperty, this.quill.root.innerHTML, false);
+            });
+
+            // Switching to HTML-source mode and back to Visual (see the
+            // mode tabs) can change `content` out from under this Quill
+            // instance, since the HTML textarea writes to the same
+            // property directly — LegalDocuments::setEditorMode()
+            // dispatches this event (a plain Livewire server-side
+            // dispatch, delivered as a window CustomEvent) with the
+            // current content whenever it switches TO visual mode, so
+            // Quill's own DOM is resynced from whatever the property
+            // actually holds at that moment instead of showing stale text.
+            this._resyncHandler = (event) => {
+                this.quill.setContents([]);
+                this.quill.clipboard.dangerouslyPasteHTML(event.detail.html || '');
+            };
+            window.addEventListener('legal-editor-resync', this._resyncHandler);
+        },
+
+        insertVariable(token) {
+            const placeholder = '{{' + token + '}}';
+            const range = this.quill.getSelection(true);
+            const index = range ? range.index : this.quill.getLength();
+            this.quill.insertText(index, placeholder);
+            this.quill.setSelection(index + placeholder.length);
+        },
+
+        destroy() {
+            if (this._resyncHandler) {
+                window.removeEventListener('legal-editor-resync', this._resyncHandler);
+            }
+        },
+    }));
+
     // Address autocomplete for Add/Edit Property (see
     // resources/views/components/location-autocomplete.blade.php). Talks
     // only to this app's own /manage/geocoding/autocomplete proxy — never

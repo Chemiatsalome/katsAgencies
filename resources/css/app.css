@@ -1,6 +1,51 @@
+@import 'quill/dist/quill.snow.css';
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+/*
+ * Legal & Compliance document editor (resources/js/app.js's
+ * `legalDocumentEditor` Alpine component wraps Quill — see that file's own
+ * comment for why Quill, and legal-documents.blade.php for the
+ * visual/HTML/preview tabs this styles). Only overrides what's needed to
+ * match this app's own look — brand-border/charcoal/teal, not Quill's
+ * default theme colors — and to give the editing surface a sensible,
+ * resizable height for a multi-section legal document instead of Quill's
+ * tiny default.
+ */
+.legal-editor .ql-toolbar.ql-snow {
+    border-color: #E2E8F0;
+    border-top-left-radius: 0.375rem;
+    border-top-right-radius: 0.375rem;
+    background: #F7F8FA;
+}
+
+.legal-editor .ql-container.ql-snow {
+    border-color: #E2E8F0;
+    border-bottom-left-radius: 0.375rem;
+    border-bottom-right-radius: 0.375rem;
+}
+
+.legal-editor .ql-editor {
+    min-height: 20rem;
+    max-height: 32rem;
+    overflow-y: auto;
+    font-size: 0.875rem;
+    color: #1F2933;
+    resize: vertical;
+}
+
+.legal-editor .ql-editor h2 {
+    font-size: 1.05rem;
+    font-weight: 600;
+    margin-top: 1.25rem;
+}
+
+.legal-editor .ql-editor.ql-blank::before {
+    color: #64748B;
+    font-style: normal;
+}
 
 /*
  * Tailwind's default spacing, sizing, border-radius and font-size scales
