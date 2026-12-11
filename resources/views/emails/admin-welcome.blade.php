@@ -9,12 +9,11 @@
             An administrator account has been set up for you on Kats Agencies.
         </p>
         <p style="font-size: 14px; line-height: 1.6; color: #52514E;">
-            <strong>Email:</strong> {{ $email }}<br>
-            <strong>Temporary password:</strong> {{ $temporaryPassword }}
+            <strong>Email:</strong> {{ $email }}
         </p>
         <p style="font-size: 14px; line-height: 1.6; color: #52514E;">
-            This password is shared and temporary — the moment you log in, you'll be asked to set your own before you
-            can reach anything else.
+            Your password was set directly by whoever provisioned this account — if that wasn't you, contact them
+            for your credentials before logging in.
         </p>
         <p style="margin: 20px 0;">
             <a href="{{ route('login') }}" style="display: inline-block; background: #17324D; color: #FFFFFF; text-decoration: none; padding: 10px 18px; border-radius: 6px; font-size: 14px;">

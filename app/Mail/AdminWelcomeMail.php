@@ -9,12 +9,11 @@ use Illuminate\Mail\Mailables\Envelope;
 use Illuminate\Queue\SerializesModels;
 
 /**
- * Sent once, only when UserSeeder actually creates the admin account for
- * the first time (not on a seed re-run against an existing one) — the
- * plaintext password is only ever known at that exact moment, never
- * stored or recoverable afterward. The account is already flagged
- * must_change_password, so this doubles as the notice that a real
- * password is required before anything else is reachable.
+ * Sent only from the `admin:create` console command, when it actually
+ * creates a new administrator account — never carries a password. The
+ * operator who ran the command already set the real password directly
+ * via its interactive secret prompt, so there is nothing to deliver here
+ * beyond notice that the account exists.
  */
 class AdminWelcomeMail extends Mailable
 {
@@ -22,7 +21,6 @@ class AdminWelcomeMail extends Mailable
 
     public function __construct(
         public string $email,
-        public string $temporaryPassword,
     ) {}
 
     public function envelope(): Envelope

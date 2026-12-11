@@ -54,7 +54,15 @@ npm run build   # or `npm run dev` while working on frontend assets
 php artisan serve
 ```
 
-The seeders create three demo logins (password `password` for all):
+`migrate --seed` only ever creates essential reference data (roles, permissions, finance categories, legal documents, subscription tiers) — it never creates an administrator account, demo landlord/tenant, or any other demo data, in any environment. Create your own administrator account with:
+
+```bash
+php artisan admin:create
+```
+
+This prompts for a name, email and password (hidden input) and must be run from an interactive terminal (an SSH session, or your local shell) — never through a non-interactive command runner.
+
+The automated test suite (`APP_ENV=testing`) seeds its own synthetic demo logins (password `password` for all) that never exist outside test runs:
 
 | Role | Email |
 |---|---|

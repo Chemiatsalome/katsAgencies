@@ -32,7 +32,7 @@ class CoreSystemTest extends TestCase
         // already set up, same as any established landlord would be.
         app(PaymentGatewayService::class)->confirmCollectionMethod($landlord->id, 'manual');
 
-        $tenantModel = \App\Models\Tenant::where('name', 'Jane Wanjiru')->firstOrFail();
+        $tenantModel = \App\Models\Tenant::where('name', 'Lillian Chebet')->firstOrFail();
         $tenantUser = User::create([
             'name' => $tenantModel->name,
             'email' => 'anne@example.test',

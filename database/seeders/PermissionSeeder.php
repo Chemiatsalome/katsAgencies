@@ -2,6 +2,7 @@
 
 namespace Database\Seeders;
 
+use App\Models\Setting;
 use Illuminate\Database\Seeder;
 use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
@@ -148,16 +149,47 @@ class PermissionSeeder extends Seeder
         ];
     }
 
+    /**
+     * The 'landlord' role's permissions are user-customizable (an
+     * administrator can edit them, including down to zero, via
+     * /admin/permissions — see App\Livewire\Admin\Permissions\Index).
+     * "Zero permissions currently assigned" is therefore ambiguous: it
+     * could mean this role has never been seeded, or it could mean an
+     * administrator deliberately emptied it. A persistent marker (not the
+     * live permission count) is the only reliable way to tell those apart,
+     * so this seeder can seed real defaults exactly once and never touch
+     * the role again afterward, including a seed rerun that finds it
+     * genuinely empty by deliberate choice.
+     */
+    private const LANDLORD_PERMISSIONS_INITIALIZED_SETTING = 'permissions.landlord_role_initialized';
+
     public function run(): void
     {
         $all = collect(static::groups())->flatten();
 
         $all->each(fn (string $permission) => Permission::firstOrCreate(['name' => $permission]));
 
+        // The 'admin' role itself is never editable via /admin/permissions
+        // (Permissions\Index::toggle() refuses to touch it) and nothing
+        // else in the app grants/revokes its permissions — so there is no
+        // administrative customization to protect here. Keeping it in
+        // sync with the full permission catalogue on every run is safe,
+        // and is exactly how a newly introduced system permission reaches
+        // the admin role automatically.
         $admin = Role::where('name', 'admin')->first();
         $admin?->syncPermissions($all->all());
 
+        // The 'landlord' role IS user-customizable, so it is seeded with
+        // defaults only the first time this seeder ever runs for it — a
+        // newly introduced permission is deliberately NOT auto-granted to
+        // an already-initialized landlord role, even though it is granted
+        // to every brand-new one; an administrator must consciously add it
+        // via /admin/permissions, the same way they would for any other
+        // role customization. This never regresses silently on reseed.
         $landlord = Role::where('name', 'landlord')->first();
-        $landlord?->syncPermissions(static::landlordDefaults());
+        if ($landlord && ! Setting::get(self::LANDLORD_PERMISSIONS_INITIALIZED_SETTING, false)) {
+            $landlord->syncPermissions(static::landlordDefaults());
+            Setting::set(self::LANDLORD_PERMISSIONS_INITIALIZED_SETTING, true);
+        }
     }
 }

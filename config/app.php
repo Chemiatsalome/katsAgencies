@@ -46,13 +46,12 @@ return [
     | Admin Welcome Email
     |--------------------------------------------------------------------------
     |
-    | UserSeeder never sends the admin's real plaintext temporary password
-    | by email just because APP_ENV happens not to be "testing" — a
-    | disposable verification seed against a throwaway database is not
-    | "testing" either, but it is also not a genuine first production
-    | deploy. This must be explicitly turned on (e.g. one-time, in the
-    | real production .env, right before the one real `db:seed` run) —
-    | never left on by default, and never inferred from APP_ENV alone.
+    | The `admin:create` console command never emails a password — the
+    | operator sets it directly via the command's own interactive prompt.
+    | This flag only controls a separate, password-free notice email
+    | ("an account was created for you"), and is never inferred from
+    | APP_ENV alone — explicitly turn it on in a real environment's .env
+    | if that notice is actually wanted.
     |
     */
 
