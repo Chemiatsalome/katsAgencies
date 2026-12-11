@@ -4,6 +4,7 @@ namespace App\Console\Commands;
 
 use App\Models\AppNotification;
 use App\Models\Tenancy;
+use App\Services\CommunicationTemplateService;
 use App\Services\NotificationService;
 use Illuminate\Console\Attributes\Description;
 use Illuminate\Console\Attributes\Signature;
@@ -13,7 +14,7 @@ use Illuminate\Console\Command;
 #[Description('Notify landlords and tenants when a tenancy\'s renewal review window has opened — fixed-term or open-ended.')]
 class SendTenancyRenewalReminders extends Command
 {
-    public function handle(NotificationService $notifications): int
+    public function handle(NotificationService $notifications, CommunicationTemplateService $templates): int
     {
         $sent = 0;
 
@@ -21,7 +22,7 @@ class SendTenancyRenewalReminders extends Command
             ->with('tenant', 'house.block.property.landlord')
             ->get()
             ->filter(fn (Tenancy $tenancy) => $tenancy->renewalRelevant())
-            ->each(function (Tenancy $tenancy) use ($notifications, &$sent) {
+            ->each(function (Tenancy $tenancy) use ($notifications, $templates, &$sent) {
                 $dueDate = $tenancy->renewalReviewDueDate();
 
                 if (! $dueDate) {
@@ -48,21 +49,28 @@ class SendTenancyRenewalReminders extends Command
 
                 $property = $tenancy->house->block->property;
 
+                $landlordRendered = $templates->resolve('tenancy_renewal_due_landlord', 'all', [
+                    'tenant_name' => $tenancy->tenant->name, 'property_name' => $property->name,
+                    'unit' => $tenancy->house->house_number,
+                ]);
+
                 $notifications->notifyPropertyStakeholders(
                     $property,
                     $eventType,
-                    'Tenancy Renewal Review Due',
-                    "{$tenancy->tenant->name}'s tenancy at {$property->name} — {$tenancy->house->house_number} is due for a renewal review.",
+                    $landlordRendered['subject'],
+                    $landlordRendered['content'],
                     ['in_app'],
                     $tenancy,
                     'tenancies.view',
                 );
 
+                $tenantRendered = $templates->resolve('tenancy_renewal_due_tenant', 'all', [], $property->landlord_id);
+
                 $notifications->notify(
                     $tenancy->tenant,
                     $eventType,
-                    'Your Tenancy Is Due for Renewal Review',
-                    'Your tenancy is approaching its renewal review. You can request a renewal from your My Tenancy page.',
+                    $tenantRendered['subject'],
+                    $tenantRendered['content'],
                     ['in_app', 'email'],
                     $tenancy,
                 );

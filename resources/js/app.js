@@ -61,18 +61,27 @@ const TICK = '#64748B';
 // one place this must NOT scroll to the step's own top. Each marker's own
 // scroll-mt-20 utility class (not JS) accounts for the layout's sticky
 // header, since that offset is a CSS layout fact, not a runtime one.
+//
+// [data-editor-panel-top] is the same idea for any on-page "open an editor
+// further down the page" interaction — currently the Communication Template
+// Centre's editor panel (see manager.blade.php): it only exists in the DOM
+// while a template is being edited, so opening one is itself a "freshly
+// added node" this observer already watches for, with no extra plumbing.
+const prefersReducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+
 (() => {
     let scheduled = false;
 
     const matches = (node, selector) => node.matches?.(selector) || !! node.querySelector?.(selector);
     const find = (selector) => document.querySelector(selector);
+    const scrollBehavior = () => (prefersReducedMotion() ? 'auto' : 'smooth');
 
     const handleNewFeedback = () => {
         scheduled = false;
 
         const errorList = find('ul.text-danger:not(:empty)');
         if (errorList) {
-            errorList.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            errorList.scrollIntoView({ behavior: scrollBehavior(), block: 'center' });
 
             const field = errorList.closest('div, td')?.querySelector('input, select, textarea');
             field?.focus({ preventScroll: true });
@@ -81,19 +90,26 @@ const TICK = '#64748B';
 
         const wizardStepTop = find('[data-wizard-step-top]');
         if (wizardStepTop) {
-            wizardStepTop.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            wizardStepTop.scrollIntoView({ behavior: scrollBehavior(), block: 'start' });
+            return;
+        }
+
+        const editorPanelTop = find('[data-editor-panel-top]');
+        if (editorPanelTop) {
+            editorPanelTop.scrollIntoView({ behavior: scrollBehavior(), block: 'start' });
+            editorPanelTop.focus?.({ preventScroll: true });
             return;
         }
 
         const statusBanner = find('[data-flash-status]');
-        statusBanner?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        statusBanner?.scrollIntoView({ behavior: scrollBehavior(), block: 'center' });
     };
 
     new MutationObserver((mutations) => {
         const hasNewFeedback = mutations.some((mutation) =>
             Array.from(mutation.addedNodes).some((node) =>
                 node.nodeType === Node.ELEMENT_NODE
-                && (matches(node, 'ul.text-danger') || matches(node, '[data-flash-status]') || matches(node, '[data-wizard-step-top]'))
+                && (matches(node, 'ul.text-danger') || matches(node, '[data-flash-status]') || matches(node, '[data-wizard-step-top]') || matches(node, '[data-editor-panel-top]'))
             )
         );
 
@@ -185,6 +201,46 @@ document.addEventListener('alpine:init', () => {
         destroy() {
             if (this._resyncHandler) {
                 window.removeEventListener('legal-editor-resync', this._resyncHandler);
+            }
+        },
+    }));
+
+    // Communication Template Centre (resources/views/livewire/communication-templates/manager.blade.php),
+    // shared by both the admin and landlord settings tabs. Opening the editor
+    // itself is handled by the app-wide auto-scroll observer above (via
+    // [data-editor-panel-top], the same pattern a wizard step already uses) —
+    // this component only covers the one thing that observer can't: scrolling
+    // BACK to a specific catalogue card once the editor closes (the card
+    // isn't a freshly-added node, so the observer never sees it), and the
+    // transient "✓ Saved" pill on that same card.
+    window.Alpine.data('communicationTemplateCentre', () => ({
+        justSavedKey: null,
+        _closedHandler: null,
+
+        init() {
+            this._closedHandler = (event) => {
+                const { key, saved } = event.detail;
+
+                this.$nextTick(() => {
+                    document.getElementById('comm-template-card-' + key)
+                        ?.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'center' });
+                });
+
+                if (saved) {
+                    this.justSavedKey = key;
+                    setTimeout(() => {
+                        if (this.justSavedKey === key) {
+                            this.justSavedKey = null;
+                        }
+                    }, 3000);
+                }
+            };
+            window.addEventListener('communication-template-editor-closed', this._closedHandler);
+        },
+
+        destroy() {
+            if (this._closedHandler) {
+                window.removeEventListener('communication-template-editor-closed', this._closedHandler);
             }
         },
     }));

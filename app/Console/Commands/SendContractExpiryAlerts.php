@@ -4,6 +4,7 @@ namespace App\Console\Commands;
 
 use App\Models\AppNotification;
 use App\Models\Tenancy;
+use App\Services\CommunicationTemplateService;
 use App\Services\NotificationService;
 use Illuminate\Console\Attributes\Description;
 use Illuminate\Console\Attributes\Signature;
@@ -15,7 +16,7 @@ class SendContractExpiryAlerts extends Command
 {
     private const MILESTONES = [60, 30, 14, 7];
 
-    public function handle(NotificationService $notifications): int
+    public function handle(NotificationService $notifications, CommunicationTemplateService $templates): int
     {
         $today = now()->startOfDay();
         $sent = 0;
@@ -23,7 +24,7 @@ class SendContractExpiryAlerts extends Command
         Tenancy::expiringSoon(60)
             ->with('tenant', 'house.block.property.landlord')
             ->get()
-            ->each(function (Tenancy $tenancy) use ($notifications, $today, &$sent) {
+            ->each(function (Tenancy $tenancy) use ($notifications, $templates, $today, &$sent) {
                 $daysRemaining = (int) $today->diffInDays($tenancy->lease_end_date, false);
 
                 if (! in_array($daysRemaining, self::MILESTONES, true)) {
@@ -43,21 +44,30 @@ class SendContractExpiryAlerts extends Command
 
                 $property = $tenancy->house->block->property;
 
+                $landlordRendered = $templates->resolve('tenancy_lease_expiring_landlord', 'all', [
+                    'tenant_name' => $tenancy->tenant->name, 'property_name' => $property->name,
+                    'unit' => $tenancy->house->house_number, 'days_remaining' => (string) $daysRemaining,
+                ]);
+
                 $notifications->notifyPropertyStakeholders(
                     $property,
                     $eventType,
-                    'Lease Expiring Soon',
-                    "{$tenancy->tenant->name}'s lease at {$property->name} — {$tenancy->house->house_number} expires in {$daysRemaining} day(s).",
+                    $landlordRendered['subject'],
+                    $landlordRendered['content'],
                     ['in_app'],
                     $tenancy,
                     'tenancies.view',
                 );
 
+                $tenantRendered = $templates->resolve('tenancy_lease_expiring_tenant', 'all', [
+                    'days_remaining' => (string) $daysRemaining,
+                ], $property->landlord_id);
+
                 $notifications->notify(
                     $tenancy->tenant,
                     $eventType,
-                    'Tenancy Agreement Expiring Soon',
-                    "Your tenancy agreement expires in {$daysRemaining} days.",
+                    $tenantRendered['subject'],
+                    $tenantRendered['content'],
                     ['in_app'],
                     $tenancy
                 );

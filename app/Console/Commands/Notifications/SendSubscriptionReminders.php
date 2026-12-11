@@ -4,6 +4,7 @@ namespace App\Console\Commands\Notifications;
 
 use App\Models\AppNotification;
 use App\Models\User;
+use App\Services\CommunicationTemplateService;
 use App\Services\NotificationService;
 use App\Services\SubscriptionService;
 use Illuminate\Console\Attributes\Description;
@@ -20,7 +21,7 @@ use Illuminate\Console\Command;
 #[Description('Send configured reminders to landlords ahead of the scheduled subscription-enforcement date.')]
 class SendSubscriptionReminders extends Command
 {
-    public function handle(SubscriptionService $subscriptions, NotificationService $notifications): int
+    public function handle(SubscriptionService $subscriptions, NotificationService $notifications, CommunicationTemplateService $templates): int
     {
         $enforcementDate = $subscriptions->enforcementDate();
 
@@ -55,11 +56,16 @@ class SendSubscriptionReminders extends Command
                 continue;
             }
 
+            $rendered = $templates->resolve('subscription_enforcement_reminder', 'all', [
+                'enforcement_date' => $enforcementDate->format('d F Y'),
+                'days_remaining' => (string) $daysRemaining,
+            ]);
+
             $notifications->notify(
                 $landlord,
                 $eventType,
-                'Subscription Enforcement Coming Up',
-                "Starting {$enforcementDate->format('d F Y')} ({$daysRemaining} day(s) from now), continuing to use some platform features will require an active Kats Agencies subscription. See your Subscription page for plans and payment instructions.",
+                $rendered['subject'],
+                $rendered['content'],
                 ['in_app', 'email'],
             );
 

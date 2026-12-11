@@ -10,6 +10,7 @@ use App\Models\MaintenanceTask;
 use App\Models\Property;
 use App\Models\Tenancy;
 use App\Models\Vendor;
+use App\Services\CommunicationTemplateService;
 use App\Services\FeatureEntitlementService;
 use App\Services\MaintenanceCostService;
 use App\Services\NotificationService;
@@ -496,7 +497,7 @@ class Index extends Component
      *                              passes ['in_app', 'email'], for an
      *                              emergency-priority task it just logged.
      */
-    private function notifyTenantOfStatusChange(MaintenanceTask $task, string $message, array $channels = ['in_app']): void
+    private function notifyTenantOfStatusChange(MaintenanceTask $task, string $message, array $channels = ['in_app'], string $title = 'Maintenance Request Update'): void
     {
         $tenants = collect([$task->complaint?->tenant]);
 
@@ -512,7 +513,7 @@ class Index extends Component
             app(NotificationService::class)->notify(
                 $tenant,
                 'maintenance_status_'.$task->status,
-                'Maintenance Request Update',
+                $title,
                 $message,
                 $channels,
                 $task,
@@ -778,7 +779,8 @@ class Index extends Component
         }
 
         $this->clearComplaintNotification($task->complaint);
-        $this->notifyTenantOfStatusChange($task, 'Your maintenance request has been resolved.');
+        $resolvedMessage = app(CommunicationTemplateService::class)->resolve('maintenance_resolved', 'all', [], $task->property?->landlord_id);
+        $this->notifyTenantOfStatusChange($task, $resolvedMessage['content'], ['in_app'], $resolvedMessage['subject']);
 
         $this->showCompleteForm = false;
 

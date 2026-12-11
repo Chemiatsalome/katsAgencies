@@ -17,7 +17,7 @@
             @endif
 
             <div class="flex gap-2 flex-wrap border-b border-brand-border">
-                @foreach (['payout' => 'Payout Destination', 'reminders' => 'Rent Reminders', 'late_fees' => 'Late Fees', 'financial' => 'Financial Start Date', 'contract_letterhead' => 'Contract Letterhead', 'renewals' => 'Tenancy Renewals', 'account' => 'Account'] as $value => $label)
+                @foreach (['payout' => 'Payout Destination', 'reminders' => 'Rent Reminders', 'late_fees' => 'Late Fees', 'financial' => 'Financial Start Date', 'contract_letterhead' => 'Contract Letterhead', 'renewals' => 'Tenancy Renewals', 'communications' => 'Communication Templates', 'account' => 'Account'] as $value => $label)
                     <button wire:click="$set('tab', '{{ $value }}')" class="px-3 py-2 text-sm border-b-2 {{ $tab === $value ? 'border-navy text-navy font-medium' : 'border-transparent text-brand-slate hover:text-charcoal' }}">
                         {{ $label }}
                     </button>
@@ -556,6 +556,10 @@
 
                     <x-primary-button type="submit">Save Renewal Policy</x-primary-button>
                 </form>
+            @endif
+
+            @if ($tab === 'communications')
+                <livewire:communication-templates.manager mode="landlord" />
             @endif
 
             @if ($tab === 'account')

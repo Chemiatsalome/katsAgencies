@@ -5,6 +5,7 @@ namespace App\Livewire\Admin\Landlords;
 use App\Mail\LandlordApplicationApprovedPendingVerificationMail;
 use App\Models\Setting;
 use App\Models\User;
+use App\Services\CommunicationTemplateService;
 use App\Services\LandlordSuspensionService;
 use App\Services\NotificationService;
 use Illuminate\Support\Facades\Log;
@@ -132,18 +133,22 @@ class Index extends Component
             // Final account-lifecycle phase, Part B1: the actual reason the
             // admin gave, never generic wording when one exists — 'active'
             // has no reason to report (reactivating never requires one).
-            $message = match ($status) {
-                'suspended' => "Your Kats Agencies account has been suspended by Kats Agencies administration. Reason: {$reason}.{$contactLine}",
-                'inactive' => "Your Kats Agencies account has been deactivated by Kats Agencies administration. Reason: {$reason}.{$contactLine}",
-                'active' => 'Your Kats Agencies account is active again.',
-                default => 'Your Kats Agencies account status has changed.',
+            // Wording comes from the Communication Template Centre (an
+            // administrator's own customisation, or its catalogue default)
+            // — never hardcoded here.
+            $templates = app(CommunicationTemplateService::class);
+            $rendered = match ($status) {
+                'suspended' => $templates->resolve('landlord_account_suspended', 'all', ['reason_text' => $reason, 'contact_line' => $contactLine]),
+                'inactive' => $templates->resolve('landlord_account_deactivated', 'all', ['reason_text' => $reason, 'contact_line' => $contactLine]),
+                'active' => $templates->resolve('landlord_account_reinstated', 'all', []),
+                default => ['subject' => 'Your Account Status Has Changed', 'content' => 'Your Kats Agencies account status has changed.'],
             };
 
             app(NotificationService::class)->notify(
                 $user,
                 'landlord_status_changed',
-                $status === 'active' ? 'Your Account Is Active Again' : 'Your Account Status Has Changed',
-                $message,
+                $rendered['subject'],
+                $rendered['content'],
                 ['in_app', 'email'],
                 $user,
             );

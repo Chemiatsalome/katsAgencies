@@ -9,7 +9,7 @@
             @endif
 
             <div class="flex gap-2 mb-6 flex-wrap">
-                @foreach (['general' => 'General', 'finance' => 'Finance', 'property' => 'Property', 'payments' => 'Payments', 'legal' => 'Legal & Compliance'] as $value => $label)
+                @foreach (['general' => 'General', 'finance' => 'Finance', 'property' => 'Property', 'payments' => 'Payments', 'legal' => 'Legal & Compliance', 'communications' => 'Communication Templates'] as $value => $label)
                     <button wire:click="$set('tab', '{{ $value }}')" class="px-3 py-1.5 text-sm rounded-md {{ $tab === $value ? 'bg-navy text-white' : 'bg-white text-brand-slate border border-brand-border' }}">
                         {{ $label }}
                     </button>
@@ -255,6 +255,8 @@
                 </form>
             @elseif ($tab === 'legal')
                 <livewire:admin.settings.legal-documents />
+            @elseif ($tab === 'communications')
+                <livewire:communication-templates.manager mode="admin" />
             @endif
         </div>
     </div>

@@ -6,6 +6,7 @@ use App\Models\LandlordSetting;
 use App\Models\Payment;
 use App\Models\RentCharge;
 use App\Models\Tenancy;
+use App\Services\CommunicationTemplateService;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 
@@ -32,6 +33,15 @@ use Illuminate\Support\Collection;
  */
 class RentCommunicationService
 {
+    public function __construct(private CommunicationTemplateService $templates)
+    {
+    }
+
+    private function landlordId(Tenancy $tenancy): int
+    {
+        return $tenancy->house->block->property->landlord_id;
+    }
+
     public function managementName(Tenancy $tenancy): string
     {
         return $tenancy->house->block->property->landlord->managementDisplayName();
@@ -72,11 +82,6 @@ class RentCommunicationService
     private function billingPeriodLabel(RentCharge $charge): string
     {
         return Carbon::create($charge->period_year, $charge->period_month, 1)->format('F Y');
-    }
-
-    private function footer(string $managementName): string
-    {
-        return "Thank you.\n{$managementName} | Powered by Kats Agencies";
     }
 
     // --- Rent reminders -----------------------------------------------------
@@ -129,17 +134,15 @@ class RentCommunicationService
                 ->map(fn (RentCharge $c) => $this->billingPeriodLabel($c).' (KSh '.number_format((float) $c->amount_expected - (float) $c->amount_paid, 2).')')
                 ->implode(', ');
 
-            $body = "Dear {$tenantFirstName},\n\n"
-                ."Our records indicate that you have outstanding rent payments for multiple billing periods at {$propertyName}, {$unit}.\n\n"
-                .'Total outstanding rent: '.$this->formatAmount($total)."\n"
-                ."Outstanding billing periods: {$periodsSummary}\n\n"
-                ."Kindly review and arrange settlement of your outstanding rent. Your Kats Agencies tenant account provides a detailed breakdown of each outstanding billing period, previous payments, remaining balances and your landlord's payment instructions.\n\n"
-                ."View your rent statement here: {$portalLink}\n\n"
-                ."If you believe any payment has not been correctly recorded, please contact your property manager with the relevant payment details.\n\n"
-                .$this->footer($managementName);
+            $rendered = $this->templates->resolve('rent_reminder_multi_period', 'all', [
+                'tenant_first_name' => $tenantFirstName, 'management_name' => $managementName,
+                'property_name' => $propertyName, 'unit' => $unit,
+                'total_outstanding' => $this->formatAmount($total), 'periods_summary' => $periodsSummary,
+                'portal_link' => $portalLink,
+            ], $this->landlordId($tenancy));
 
             return [
-                'template' => 'D', 'subject' => 'Multiple Outstanding Rent Periods', 'body' => $body,
+                'template' => 'D', 'subject' => $rendered['subject'], 'body' => $rendered['content'],
                 'channels' => $this->channels($tenancy), 'event_type' => 'rent_reminder_multi_period',
             ];
         }
@@ -154,18 +157,17 @@ class RentCommunicationService
         $isOverdue = $diffDays < 0;
 
         if ($isPartial) {
-            $body = "Dear {$tenantFirstName},\n\n"
-                ."Thank you for your recent rent payment for {$propertyName}, {$unit}. Our records indicate that your rent for {$period} has been partially paid.\n\n"
-                .'Original rent amount: '.$this->formatAmount((float) $charge->amount_expected)."\n"
-                .'Payments received: '.$this->formatAmount((float) $charge->amount_paid)."\n"
-                .'Remaining outstanding balance: '.$this->formatAmount($outstandingAmount)."\n"
-                ."Payment due date: {$dueDateLabel}\n\n"
-                ."Kindly arrange payment of the remaining balance. You can review your payment history, outstanding balance and payment instructions through your Kats Agencies tenant account: {$portalLink}\n\n"
-                ."For any questions regarding your rent statement, please contact your property manager.\n\n"
-                .$this->footer($managementName);
+            $rendered = $this->templates->resolve('rent_reminder_partial', 'all', [
+                'tenant_first_name' => $tenantFirstName, 'management_name' => $managementName,
+                'property_name' => $propertyName, 'unit' => $unit, 'period' => $period,
+                'amount_due' => $this->formatAmount((float) $charge->amount_expected),
+                'amount_paid' => $this->formatAmount((float) $charge->amount_paid),
+                'remaining_balance' => $this->formatAmount($outstandingAmount),
+                'due_date' => $dueDateLabel, 'portal_link' => $portalLink,
+            ], $this->landlordId($tenancy));
 
             return [
-                'template' => 'E', 'subject' => 'Partial Rent Payment Reminder', 'body' => $body,
+                'template' => 'E', 'subject' => $rendered['subject'], 'body' => $rendered['content'],
                 'channels' => $this->channels($tenancy), 'event_type' => 'rent_reminder_partial_'.$charge->id,
             ];
         }
@@ -173,18 +175,16 @@ class RentCommunicationService
         if ($isOverdue && $hasChargedLateFee) {
             $totalPayable = $outstandingAmount + (float) $charge->late_fee_amount;
 
-            $body = "Dear {$tenantFirstName},\n\n"
-                ."Your rent payment for {$period} at {$propertyName}, {$unit}, was due on {$dueDateLabel} and remains outstanding.\n\n"
-                .'Outstanding rent: '.$this->formatAmount($outstandingAmount)."\n"
-                .'Applicable late fee: '.$this->formatAmount((float) $charge->late_fee_amount)."\n"
-                .'Total amount payable: '.$this->formatAmount($totalPayable)."\n\n"
-                ."The late fee has been applied in accordance with the applicable terms of your tenancy agreement. Kindly review and settle the outstanding balance.\n\n"
-                ."Your Kats Agencies tenant account contains a breakdown of your rent, applicable charges and payment instructions: {$portalLink}\n\n"
-                ."If you have questions regarding the charges, please contact your property manager.\n\n"
-                .$this->footer($managementName);
+            $rendered = $this->templates->resolve('rent_reminder_overdue_latefee', 'all', [
+                'tenant_first_name' => $tenantFirstName, 'management_name' => $managementName,
+                'property_name' => $propertyName, 'unit' => $unit, 'period' => $period,
+                'due_date' => $dueDateLabel, 'amount_due' => $this->formatAmount($outstandingAmount),
+                'late_fee_amount' => $this->formatAmount((float) $charge->late_fee_amount),
+                'total_payable' => $this->formatAmount($totalPayable), 'portal_link' => $portalLink,
+            ], $this->landlordId($tenancy));
 
             return [
-                'template' => 'F', 'subject' => 'Overdue Rent — Late Fee Applied', 'body' => $body,
+                'template' => 'F', 'subject' => $rendered['subject'], 'body' => $rendered['content'],
                 'channels' => $this->channels($tenancy), 'event_type' => 'rent_reminder_latefee_'.$charge->id,
             ];
         }
@@ -192,43 +192,43 @@ class RentCommunicationService
         if ($isOverdue) {
             $daysOverdue = abs($diffDays);
 
-            $body = "Dear {$tenantFirstName},\n\n"
-                ."Our records indicate that your rent payment for {$period} at {$propertyName}, {$unit}, remains outstanding.\n\n"
-                .'Outstanding rent: '.$this->formatAmount($outstandingAmount)."\n"
-                ."Original payment due date: {$dueDateLabel}\n"
-                ."Days overdue: {$daysOverdue}\n\n"
-                ."Kindly arrange settlement of the outstanding balance as soon as possible. Log in to your Kats Agencies tenant account to review your rent statement, confirm the outstanding amount and access your landlord's payment instructions: {$portalLink}\n\n"
-                ."If you have already made payment and it has not been reflected in your account, please contact your property manager for assistance.\n\n"
-                .$this->footer($managementName);
+            $rendered = $this->templates->resolve('rent_reminder_overdue', 'all', [
+                'tenant_first_name' => $tenantFirstName, 'management_name' => $managementName,
+                'property_name' => $propertyName, 'unit' => $unit, 'period' => $period,
+                'amount_due' => $this->formatAmount($outstandingAmount), 'due_date' => $dueDateLabel,
+                'days_overdue' => (string) $daysOverdue, 'portal_link' => $portalLink,
+            ], $this->landlordId($tenancy));
 
             return [
-                'template' => 'C', 'subject' => 'Overdue Rent Reminder', 'body' => $body,
+                'template' => 'C', 'subject' => $rendered['subject'], 'body' => $rendered['content'],
                 'channels' => $this->channels($tenancy), 'event_type' => 'rent_reminder_overdue_'.$charge->id,
             ];
         }
 
         if ($diffDays === 0) {
-            $body = "Dear {$tenantFirstName},\n\n"
-                ."Your rent payment of {$this->formatAmount($outstandingAmount)} for {$period} at {$propertyName}, {$unit}, is due today, {$dueDateLabel}.\n\n"
-                ."Kindly make your payment using the payment instructions provided by your landlord. You can view your outstanding balance, payment instructions and payment history through your Kats Agencies tenant account: {$portalLink}\n\n"
-                ."If you have already paid, please confirm that the payment has been reflected in your account. For assistance, contact {$managementName}.\n\n"
-                .$this->footer($managementName);
+            $rendered = $this->templates->resolve('rent_reminder_due_today', 'all', [
+                'tenant_first_name' => $tenantFirstName, 'management_name' => $managementName,
+                'property_name' => $propertyName, 'unit' => $unit, 'period' => $period,
+                'amount_due' => $this->formatAmount($outstandingAmount), 'due_date' => $dueDateLabel,
+                'portal_link' => $portalLink,
+            ], $this->landlordId($tenancy));
 
             return [
-                'template' => 'B', 'subject' => 'Rent Due Today', 'body' => $body,
+                'template' => 'B', 'subject' => $rendered['subject'], 'body' => $rendered['content'],
                 'channels' => $this->channels($tenancy), 'event_type' => 'rent_reminder_due_today_'.$charge->id,
             ];
         }
 
         // Upcoming (due in the future) — template A.
-        $body = "Dear {$tenantFirstName},\n\n"
-            ."This is a friendly reminder from {$managementName} that your rent payment of {$this->formatAmount($outstandingAmount)} for {$period} at {$propertyName}, {$unit}, is due on {$dueDateLabel}.\n\n"
-            ."Kindly arrange payment on or before the due date. To view your rent statement, confirm the amount payable and access your landlord's payment instructions, log in to your Kats Agencies tenant account: {$portalLink}\n\n"
-            ."If you have already made this payment, please check whether it has been reflected in your account or contact your property manager for assistance.\n\n"
-            .$this->footer($managementName);
+        $rendered = $this->templates->resolve('rent_reminder_upcoming', 'all', [
+            'tenant_first_name' => $tenantFirstName, 'management_name' => $managementName,
+            'property_name' => $propertyName, 'unit' => $unit, 'period' => $period,
+            'amount_due' => $this->formatAmount($outstandingAmount), 'due_date' => $dueDateLabel,
+            'portal_link' => $portalLink,
+        ], $this->landlordId($tenancy));
 
         return [
-            'template' => 'A', 'subject' => 'Upcoming Rent Reminder', 'body' => $body,
+            'template' => 'A', 'subject' => $rendered['subject'], 'body' => $rendered['content'],
             'channels' => $this->channels($tenancy), 'event_type' => 'rent_reminder_upcoming_'.$diffDays.'_'.$charge->id,
         ];
     }
@@ -261,18 +261,17 @@ class RentCommunicationService
     {
         $tenancy = $representativePayment->tenancy;
         $tenancy->loadMissing('house.block.property.landlord');
-        $managementName = $this->managementName($tenancy);
 
-        $body = "Dear {$this->firstName($tenancy)},\n\n"
-            ."Your rent payment submission of {$this->formatAmount($totalSubmittedAmount)} for {$this->propertyName($tenancy)}, {$this->unitIdentifier($tenancy)}, has been received.\n\n"
-            .'Payment reference: '.($representativePayment->reference_number ?: 'No reference number provided')."\n"
-            .'Submission date: '.$this->formatDate($representativePayment->created_at ?? now())."\n\n"
-            ."Your payment is currently awaiting verification and has not yet been confirmed against your rent balance. You will receive a confirmation once the payment has been successfully verified.\n\n"
-            ."You can track the status of your payment through your Kats Agencies tenant account: {$this->tenantPaymentHistoryLink()}\n\n"
-            ."Please retain your payment confirmation or transaction reference for your records. For assistance, contact your property manager.\n\n"
-            ."{$managementName} | Powered by Kats Agencies";
+        $rendered = $this->templates->resolve('payment_confirmation_submitted', 'all', [
+            'tenant_first_name' => $this->firstName($tenancy), 'management_name' => $this->managementName($tenancy),
+            'property_name' => $this->propertyName($tenancy), 'unit' => $this->unitIdentifier($tenancy),
+            'amount_due' => $this->formatAmount($totalSubmittedAmount),
+            'payment_reference' => $representativePayment->reference_number ?: 'No reference number provided',
+            'payment_date' => $this->formatDate($representativePayment->created_at ?? now()),
+            'payment_history_link' => $this->tenantPaymentHistoryLink(),
+        ], $this->landlordId($tenancy));
 
-        return ['subject' => 'Payment Submitted — Awaiting Verification', 'body' => $body];
+        return ['subject' => $rendered['subject'], 'body' => $rendered['content']];
     }
 
     /**
@@ -286,31 +285,30 @@ class RentCommunicationService
     public function paymentConfirmed(Tenancy $tenancy, float $amountPaid, ?string $reference, Carbon $paymentDate, RentCharge $charge): array
     {
         $tenancy->loadMissing('house.block.property.landlord');
-        $managementName = $this->managementName($tenancy);
         $remaining = (float) $charge->amount_expected - (float) $charge->amount_paid;
         $fullySettled = $remaining <= 0.009 && ! RentCharge::where('tenancy_id', $tenancy->id)->outstanding()->where('id', '!=', $charge->id)->exists();
 
-        $header = "Dear {$this->firstName($tenancy)},\n\n"
-            ."We confirm receipt of your rent payment of {$this->formatAmount($amountPaid)} for {$this->propertyName($tenancy)}, {$this->unitIdentifier($tenancy)}.\n\n"
-            .'Payment date: '.$this->formatDate($paymentDate)."\n"
-            .'Payment reference: '.($reference ?: 'No reference number provided')."\n";
+        $baseTokens = [
+            'tenant_first_name' => $this->firstName($tenancy), 'management_name' => $this->managementName($tenancy),
+            'property_name' => $this->propertyName($tenancy), 'unit' => $this->unitIdentifier($tenancy),
+            'amount_due' => $this->formatAmount($amountPaid), 'payment_date' => $this->formatDate($paymentDate),
+            'payment_reference' => $reference ?: 'No reference number provided',
+            'payment_history_link' => $this->tenantPaymentHistoryLink(),
+        ];
 
         if ($fullySettled) {
-            $body = $header
-                ."\nYour rent for {$this->billingPeriodLabel($charge)} has been fully settled.\n\n"
-                ."You can view your updated rent statement and download your payment receipt through your Kats Agencies tenant account: {$this->tenantPaymentHistoryLink()}\n\n"
-                .$this->footer($managementName);
+            $rendered = $this->templates->resolve('payment_confirmation_settled', 'all', $baseTokens + [
+                'period' => $this->billingPeriodLabel($charge),
+            ], $this->landlordId($tenancy));
 
-            return ['subject' => 'Rent Payment Confirmed — Fully Settled', 'body' => $body];
+            return ['subject' => $rendered['subject'], 'body' => $rendered['content']];
         }
 
-        $body = $header
-            .'Remaining outstanding rent: '.$this->formatAmount(max($remaining, 0))."\n\n"
-            ."Your payment has been recorded against your rent account. Kindly arrange settlement of the remaining outstanding balance.\n\n"
-            ."You can view your updated rent statement, payment history and receipt through your Kats Agencies tenant account: {$this->tenantPaymentHistoryLink()}\n\n"
-            .$this->footer($managementName);
+        $rendered = $this->templates->resolve('payment_confirmation_balance_remaining', 'all', $baseTokens + [
+            'remaining_balance' => $this->formatAmount(max($remaining, 0)),
+        ], $this->landlordId($tenancy));
 
-        return ['subject' => 'Rent Payment Confirmed — Balance Remaining', 'body' => $body];
+        return ['subject' => $rendered['subject'], 'body' => $rendered['content']];
     }
 
     /** Template D — a submitted payment could not be verified/was disputed. $reason must already be a verified, customer-facing explanation — never an internal error/credential. */
@@ -318,17 +316,15 @@ class RentCommunicationService
     {
         $tenancy = $payment->tenancy;
         $tenancy->loadMissing('house.block.property.landlord');
-        $managementName = $this->managementName($tenancy);
 
-        $body = "Dear {$this->firstName($tenancy)},\n\n"
-            ."We were unable to verify your submitted rent payment of {$this->formatAmount((float) $payment->amount)} for {$this->propertyName($tenancy)}, {$this->unitIdentifier($tenancy)}.\n\n"
-            .'Payment reference: '.($payment->reference_number ?: 'No reference number provided')."\n"
-            ."Reason: {$reason}\n\n"
-            ."The submitted payment has not been credited to your rent account. If the money has already been deducted from your payment account, please do not make another payment until you have confirmed the status of the original transaction with your property manager or payment provider.\n\n"
-            ."You can review your payment submission and its current status here: {$this->tenantPaymentHistoryLink()}\n\n"
-            ."Please contact your property manager for assistance.\n\n"
-            ."{$managementName} | Powered by Kats Agencies";
+        $rendered = $this->templates->resolve('payment_unverified', 'all', [
+            'tenant_first_name' => $this->firstName($tenancy), 'management_name' => $this->managementName($tenancy),
+            'property_name' => $this->propertyName($tenancy), 'unit' => $this->unitIdentifier($tenancy),
+            'amount_due' => $this->formatAmount((float) $payment->amount),
+            'payment_reference' => $payment->reference_number ?: 'No reference number provided',
+            'reason' => $reason, 'payment_history_link' => $this->tenantPaymentHistoryLink(),
+        ], $this->landlordId($tenancy));
 
-        return ['subject' => 'Payment Could Not Be Verified', 'body' => $body];
+        return ['subject' => $rendered['subject'], 'body' => $rendered['content']];
     }
 }
