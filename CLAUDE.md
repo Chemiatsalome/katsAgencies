@@ -75,25 +75,69 @@ Do not force-push or rewrite Git history without explicit approval.
 
 ## Staging deployment — standing authorization
 
+Staging deployment is now fully automated. Push to Deploy is enabled on
+Laravel Forge for `origin/main`:
+
+- Repository: `Chemiatsalome/katsAgencies`
+- Deployment branch: `main`
+- Staging URL: `https://staging.katsagencies.com` (protected by HTTP Basic
+  Auth — never request these credentials or attempt to bypass this
+  protection)
+- Zero-downtime deployment: enabled
+
+The configured Forge deploy script runs, in order: Composer install,
+frontend asset build, storage link, `php artisan migrate --force`,
+`php artisan db:seed --force` (essential reference data only — every
+seeder it calls is `firstOrCreate`/no-op-guarded, per the reference-data
+rule below), `php artisan permission:cache-reset`, migration status
+reporting, cache optimization, zero-downtime release activation, and
+queue restart.
+
 Once a requested feature is complete, relevant tests pass and local
-verification succeeds, Claude may commit, push and deploy the tested
-changes to the existing staging environment through the approved GitHub
-and Laravel Forge workflow.
+verification succeeds, Claude may commit and push the tested changes
+directly to `origin/main` — this alone triggers the staging deployment.
+No separate manual deploy step or per-push approval is required.
 
-Before deployment, verify the target environment, branch, commit,
-migration safety and required configuration.
+Before pushing, verify the target branch, the commit being pushed, and
+migration/seeder safety against currently-live staging data.
 
-Use the existing deployment infrastructure. Do not create new servers or
-purchase services.
+Do not create new servers, purchase services, or modify the Forge deploy
+script or Zero-Downtime Deployment configuration without explicit
+approval — treat that script as fixed infrastructure once confirmed.
 
-If automated deployment access is not configured, identify the minimum
-secure one-time configuration required. Do not expose deployment tokens or
-credentials.
+After pushing, verify deployment through whatever is actually reachable
+from this environment: the local commit/push result, `git ls-remote` on
+`origin/main`, and the pushed commit hash. Staging's own Basic-Auth-gated
+HTTP response and the Forge deployment log are not reachable from here —
+when verification needs either of those, give the user the exact commit
+hash pushed and ask them to confirm it in Forge, rather than guessing or
+treating the push itself as proof of a healthy deployment.
 
-Verify deployment success, application health, required migrations and
-feature-specific functionality.
+Do not silently report a push as a successful deployment if any local
+step (tests, build, migration dry-run reasoning) gave reason to doubt it.
 
-Do not silently deploy a failing or incomplete implementation.
+### Reference-data seeders — standing safety rule
+
+Every seeder reachable from `DatabaseSeeder` that runs outside
+`APP_ENV=testing` must stay `firstOrCreate`/existence-guarded: creating
+missing reference rows (roles, permissions, finance categories, plan
+tiers, the first draft of a new legal document type) is always safe to
+re-run on every deploy; updating or overwriting a row that already exists
+is not, unless that row is documented as non-customizable (e.g. the
+`admin` role's permission set, which nothing in the app lets an
+administrator edit). Never make a seeder update pricing, limits, an
+administrator-edited permission set, a published legal document, or any
+other business/customer record. Never add demo data outside
+`APP_ENV=testing`. If a future feature's reference data cannot be made
+safely re-runnable this way, flag it rather than forcing it into the
+standing `db:seed --force` deploy step.
+
+Migrations introduced for staging must be backward-compatible with the
+currently active release (the previous release stays live, and traffic
+may briefly hit either release, during a zero-downtime deploy) — avoid a
+migration that drops/renames a column or table a still-running old
+release reads from; add new columns/tables additively and defer the
+destructive half of a rename to a later, separate deploy.
 
 ## Production release
 
@@ -123,7 +167,9 @@ implementation, tests, local migrations, staging deployment status,
 remaining blockers and what the user needs to review.
 
 Avoid unnecessary repeated audits, excessive status updates and requests
-for approval for routine technical operations.
+for approval for routine technical operations — this explicitly includes
+routine local operations, commits and pushes to `main` that satisfy this
+policy; do not ask for separate approval for those.
 
 If a genuine blocker arises, explain it clearly and request only the
 minimum decision necessary.
