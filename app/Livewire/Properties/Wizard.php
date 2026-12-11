@@ -6,6 +6,7 @@ use App\Exceptions\CapacityExceededException;
 use App\Models\House;
 use App\Models\LandlordSetting;
 use App\Models\LegalDocument;
+use App\Models\PrivacyNoticeAcknowledgement;
 use App\Models\Property;
 use App\Models\TermsAcceptance;
 use App\Models\User;
@@ -619,6 +620,24 @@ class Wizard extends Component
                     'ip_address' => request()->ip(),
                     'user_agent' => request()->userAgent(),
                 ]);
+
+                // Same checkbox also acknowledges the Privacy Policy — see
+                // PrivacyNoticeAcknowledgement's own docblock for why this
+                // is recorded as a distinct, non-contractual notice record
+                // rather than a TermsAcceptance.
+                $currentPrivacyPolicy = LegalDocument::current(LegalDocument::TYPE_PRIVACY_POLICY);
+                if ($currentPrivacyPolicy) {
+                    PrivacyNoticeAcknowledgement::create([
+                        'user_id' => Auth::id(),
+                        'legal_document_id' => $currentPrivacyPolicy->id,
+                        'context' => PrivacyNoticeAcknowledgement::CONTEXT_PROPERTY_LISTING,
+                        'property_id' => $property->id,
+                        'version' => $currentPrivacyPolicy->version,
+                        'acknowledged_at' => now(),
+                        'ip_address' => request()->ip(),
+                        'user_agent' => request()->userAgent(),
+                    ]);
+                }
 
                 return $property;
             });

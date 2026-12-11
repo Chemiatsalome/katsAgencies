@@ -25,6 +25,7 @@ class DatabaseSeeder extends Seeder
             PermissionSeeder::class,
             FinanceCategorySeeder::class,
             LegalDocumentSeeder::class,
+            PrivacyPolicyDraftSeeder::class,
             PlanTierSeeder::class,
         ]);
 

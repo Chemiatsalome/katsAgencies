@@ -3,6 +3,7 @@
 use App\Mail\LandlordApplicationReceivedMail;
 use App\Models\LandlordSetting;
 use App\Models\LegalDocument;
+use App\Models\PrivacyNoticeAcknowledgement;
 use App\Models\TermsAcceptance;
 use App\Models\User;
 use App\Rules\ValidPhoneNumber;
@@ -167,6 +168,27 @@ new #[Layout('layouts.guest')] class extends Component
                 'ip_address' => request()->ip(),
                 'user_agent' => request()->userAgent(),
             ]);
+
+            // The same checkbox also says "...and acknowledge the Privacy
+            // Policy" — recorded as a separate, distinctly-typed row (see
+            // PrivacyNoticeAcknowledgement's own docblock for why this is
+            // never a TermsAcceptance and never treated as consent to any
+            // specific data processing). No Privacy Policy is published
+            // yet (see the final report), so $currentPrivacyPolicy is null
+            // and nothing is recorded here today — this starts recording
+            // automatically the moment one is.
+            $currentPrivacyPolicy = LegalDocument::current(LegalDocument::TYPE_PRIVACY_POLICY);
+            if ($currentPrivacyPolicy) {
+                PrivacyNoticeAcknowledgement::create([
+                    'user_id' => $user->id,
+                    'legal_document_id' => $currentPrivacyPolicy->id,
+                    'context' => PrivacyNoticeAcknowledgement::CONTEXT_REGISTRATION,
+                    'version' => $currentPrivacyPolicy->version,
+                    'acknowledged_at' => now(),
+                    'ip_address' => request()->ip(),
+                    'user_agent' => request()->userAgent(),
+                ]);
+            }
 
             return $user;
         });

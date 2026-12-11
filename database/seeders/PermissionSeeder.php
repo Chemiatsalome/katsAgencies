@@ -32,7 +32,7 @@ class PermissionSeeder extends Seeder
             ],
             'System' => [
                 'users.manage', 'permissions.manage', 'settings.manage',
-                'announcements.manage', 'subscriptions.manage',
+                'announcements.manage', 'subscriptions.manage', 'legal.manage',
             ],
             // Granted per-manager (directly to that manager's User record, not
             // via the role) by the landlord when delegating access — see

@@ -59,6 +59,12 @@
                     <div class="w-full px-7 py-7 bg-white shadow-xl overflow-hidden rounded-2xl border border-brand-border">
                         {{ $slot }}
                     </div>
+
+                    <p class="mt-5 text-center text-xs text-brand-slate">
+                        <a href="{{ route('terms.property-listing') }}" target="_blank" rel="noopener" class="hover:underline hover:text-teal">Terms and Conditions</a>
+                        <span class="mx-1.5">&middot;</span>
+                        <a href="{{ route('privacy-policy') }}" target="_blank" rel="noopener" class="hover:underline hover:text-teal">Privacy Policy</a>
+                    </p>
                 </div>
             </div>
         </div>

@@ -15,7 +15,7 @@ use RuntimeException;
 #[Layout('layouts.admin')]
 class Index extends Component
 {
-    public const TABS = ['general', 'finance', 'property', 'payments'];
+    public const TABS = ['general', 'finance', 'property', 'payments', 'legal'];
 
     public string $tab = 'general';
 
