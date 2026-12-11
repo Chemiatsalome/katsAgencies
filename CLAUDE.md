@@ -58,6 +58,49 @@ override `config()` defaults), where relevant.
 Never expose credentials or real customer information in source code,
 fixtures, commits or reports.
 
+## Frontend dependency management
+
+Forge staging runs Node.js 22.24.0 / npm 10.9.9 — pinned in `package.json`'s
+`engines` field and in `.nvmrc` as the reference versions. Local development
+may run a newer Node/npm; that mismatch is exactly what previously let an
+incomplete `package-lock.json` reach staging undetected (`npm install` on a
+newer/different npm, or on a host platform that never needs to download a
+given optional package, can silently omit that package's own nested
+optional/peer dependencies from the lock — notably true for WASM-fallback
+packages like `@napi-rs/wasm-runtime` and its `@emnapi/*` peers, pulled in
+transitively by Tailwind's `@tailwindcss/oxide-*` and Rolldown's
+`@rolldown/binding-*` native bindings. The resulting lockfile looks fine to
+`npm install` on the machine that wrote it, but `npm ci` on a different npm
+version rejects it with "Missing: X from lock file").
+
+Whenever `package.json` or `package-lock.json` changes, before committing:
+
+1. `rm -rf node_modules && npm install` (or `npm ci` if the lock is already
+   believed correct) with whatever npm is locally available, to produce or
+   update the lockfile.
+2. Validate it against the deployment-compatible engine specifically:
+   `rm -rf node_modules && npx -y npm@10.9.9 ci` (pins the exact Forge npm
+   version via `npx`, no local Node/npm reinstall needed) must exit 0 with
+   no `EUSAGE`/"Missing: ... from lock file" error. This is the actual
+   command Forge's deploy script runs — treat it as the real test, not the
+   local npm's own `npm install`/`npm ci` succeeding.
+3. `npm run build` must still succeed and should produce the same asset
+   content as before the dependency change, for changes that were not
+   meant to touch build output.
+4. If step 2 fails, repair the lockfile by adding the exact missing nested
+   entries (fetch the real published package's registry metadata or
+   tarball to get the true pinned version — do not guess), not by deleting
+   package-lock.json and letting a full fresh resolution run: a full
+   re-resolution silently drifts every transitive dependency to whatever
+   currently satisfies its range, which is a much larger, harder-to-review
+   change than the actual bug. Keep the diff limited to what was actually
+   missing or wrong.
+
+True Linux-binary verification (as opposed to validating against the
+correct npm *version*) is not possible from a Windows development machine
+without Docker/WSL; say so explicitly rather than presenting a
+Windows-only check as full cross-platform verification.
+
 ## Git workflow
 
 The canonical development directory is:
