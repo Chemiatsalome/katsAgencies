@@ -2,10 +2,13 @@
 
 namespace App\Livewire\Properties;
 
+use App\Exceptions\CapacityExceededException;
 use App\Models\LandlordSetting;
 use App\Models\Property;
 use App\Models\User;
+use App\Services\LandlordCapacityService;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Livewire\Attributes\Layout;
 use Livewire\Component;
@@ -136,6 +139,34 @@ class Form extends Component
 
                     return;
                 }
+            }
+
+            // The reverse transition is gated too — reactivating a
+            // property brings it AND every one of its units back into
+            // LandlordCapacityService::usage()'s active-only count, so
+            // this is the same atomic property+units check
+            // PropertyProvisioningService::provision() already does for a
+            // brand new property, applied here to a returning one.
+            if ($data['status'] === 'active' && $this->property->status === 'inactive') {
+                try {
+                    DB::transaction(function () use ($data) {
+                        $landlordId = $this->property->landlord_id;
+                        $unitCount = $this->property->houses()->count();
+                        User::where('id', $landlordId)->lockForUpdate()->first();
+                        app(LandlordCapacityService::class)->assertCanProvision($landlordId, 1, $unitCount);
+
+                        $this->property->update($data);
+                    });
+                } catch (CapacityExceededException $e) {
+                    $this->addError('status', $e->getMessage());
+
+                    return;
+                }
+
+                session()->flash('status', 'Property saved.');
+                $this->redirectRoute('manage.properties.index', navigate: true);
+
+                return;
             }
 
             $this->property->update($data);

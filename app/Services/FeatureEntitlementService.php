@@ -74,7 +74,7 @@ class FeatureEntitlementService
             'maintenance.preventive_schedules' => 'Preventive maintenance schedules',
             'reports.advanced' => 'Advanced financial reports',
             'analytics.advanced' => 'Property Performance & ROI analytics',
-            'support.priority' => 'Priority support classification',
+            'support.priority' => 'Priority support',
         ];
     }
 

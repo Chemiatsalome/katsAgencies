@@ -212,4 +212,44 @@ class TenantImportModuleTest extends TestCase
         $rows = $component->get('rows');
         $this->assertEquals('duplicate', $rows[0]['bucket'], 'The existing tenant\'s legacy-format phone must still be recognised as the same number.');
     }
+
+    /**
+     * A row that validated as 'valid' at preview time can still fail at
+     * commit time (here: its property was deactivated in between) — this
+     * must reclassify the row with a clear reason, never just silently
+     * shrink the created count with no explanation.
+     */
+    public function test_a_row_that_fails_at_commit_time_is_reported_with_a_clear_reason_not_silently_dropped(): void
+    {
+        $this->seed();
+
+        $landlord = User::role('landlord')->firstOrFail();
+        [$house] = $this->vacantHousesFor($landlord, 1);
+        $property = $house->block->property;
+
+        $csv = "Property,Block,Unit,Name,Phone,Rent,Due Date\n";
+        $csv .= "{$property->name},{$house->block->name},{$house->house_number},Late Skip Tenant,0700222111,{$house->monthly_rent},1\n";
+
+        $file = UploadedFile::fake()->createWithContent('tenants.csv', $csv);
+
+        $component = Livewire::actingAs($landlord)
+            ->test(Import::class)
+            ->set('file', $file)
+            ->call('preview');
+
+        $this->assertEquals('valid', $component->get('rows')[0]['bucket']);
+
+        // Deactivated after preview validated the row as fine, before commit actually runs.
+        $property->update(['status' => 'inactive']);
+
+        $component->call('commit');
+
+        $this->assertDatabaseMissing('tenants', ['name' => 'Late Skip Tenant']);
+
+        $rows = $component->get('rows');
+        $this->assertEquals('subscription_restricted', $rows[0]['bucket']);
+        $this->assertStringContainsString('deactivated', $rows[0]['reason']);
+
+        $component->assertSee('Late Skip Tenant')->assertSee($rows[0]['reason']);
+    }
 }

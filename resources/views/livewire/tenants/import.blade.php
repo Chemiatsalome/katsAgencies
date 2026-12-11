@@ -113,6 +113,17 @@
                             Imported {{ count($createdTenants) }} tenant(s). They now appear in your tenant list and their units are marked occupied.
                         </div>
 
+                        @if (count($skippedRows) > 0)
+                            <div class="bg-amber-50 border border-amber-200 text-amber-800 text-sm rounded-md px-4 py-3 space-y-2">
+                                <p class="font-medium">{{ count($skippedRows) }} row(s) were otherwise valid but could not be imported:</p>
+                                <ul class="list-disc pl-5 space-y-1">
+                                    @foreach ($skippedRows as $row)
+                                        <li>{{ $row['name'] }} ({{ $row['property'] }} / {{ $row['block'] }} / {{ $row['unit'] }}): {{ $row['reason'] }}</li>
+                                    @endforeach
+                                </ul>
+                            </div>
+                        @endif
+
                         <p class="text-sm text-brand-slate">
                             These tenants were added without a portal login. Send each one a registration invitation so they can activate their own account and log in.
                         </p>

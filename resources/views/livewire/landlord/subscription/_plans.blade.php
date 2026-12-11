@@ -19,11 +19,13 @@
 <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
     @foreach ($tierCards as $card)
         @php($tier = $card['tier'])
-        <div class="relative border rounded-lg p-4 flex flex-col {{ $card['is_current'] ? 'border-navy ring-1 ring-navy' : 'border-brand-border' }}">
+        <div class="relative border rounded-lg p-4 flex flex-col {{ $card['is_current'] || $card['is_upcoming'] ? 'border-navy ring-1 ring-navy' : 'border-brand-border' }}">
             @if ($card['is_current'])
                 <span class="absolute -top-2 right-3 bg-navy text-white text-[10px] font-semibold px-2 py-0.5 rounded-full">Current Plan</span>
+            @elseif ($card['is_upcoming'])
+                <span class="absolute -top-2 right-3 bg-teal text-white text-[10px] font-semibold px-2 py-0.5 rounded-full">Upcoming Plan</span>
             @elseif ($recommendedTier?->id === $tier->id)
-                <span class="absolute -top-2 right-3 bg-success text-white text-[10px] font-semibold px-2 py-0.5 rounded-full">Recommended</span>
+                <span class="absolute -top-2 right-3 bg-success text-white text-[10px] font-semibold px-2 py-0.5 rounded-full">Recommended for your portfolio</span>
             @endif
 
             <p class="text-base font-semibold text-charcoal">{{ $tier->name }}</p>
@@ -34,7 +36,7 @@
             <div class="mt-3">
                 @if ($card['is_free'])
                     <p class="text-2xl font-bold text-charcoal">KSh 0</p>
-                    <p class="text-xs text-brand-slate">Free forever</p>
+                    <p class="text-xs text-brand-slate">Free plan</p>
                 @elseif ($card['is_enterprise_no_sku'])
                     <p class="text-sm text-charcoal">Tailored pricing, capacity and features for larger organizations.</p>
                 @elseif (! $card['plan'])
@@ -54,9 +56,13 @@
             </div>
 
             <ul class="text-xs text-brand-slate mt-3 space-y-1">
-                <li>{{ $card['limits']['properties_limit'] === null ? 'Unlimited properties' : 'Up to '.$card['limits']['properties_limit'].' properties' }}</li>
-                <li>{{ $card['limits']['units_limit'] === null ? 'Unlimited units' : 'Up to '.$card['limits']['units_limit'].' units' }}</li>
-                <li>{{ $card['limits']['team_seats_limit'] === null ? 'Unlimited team seats' : $card['limits']['team_seats_limit'].' additional team seat'.($card['limits']['team_seats_limit'] === 1 ? '' : 's') }}</li>
+                @if ($card['capacity_note'])
+                    <li>{{ $card['capacity_note'] }}</li>
+                @else
+                    <li>{{ $card['properties_phrase'] }}</li>
+                    <li>{{ $card['units_phrase'] }}</li>
+                    <li>{{ $card['team_seats_phrase'] }}</li>
+                @endif
             </ul>
 
             <div class="mt-3 pt-3 border-t border-brand-border flex-1">
@@ -82,7 +88,7 @@
                 @if ($card['action']['disabled'])
                     <button disabled class="w-full text-xs font-semibold text-brand-slate bg-gray-100 rounded-md py-2 cursor-not-allowed">{{ $card['action']['label'] }}</button>
                     @if ($card['action']['reason'] && ! $card['is_enterprise_no_sku'])
-                        <p class="text-xs text-danger mt-1">{{ $card['action']['reason'] }}</p>
+                        <p class="text-xs mt-1 {{ $card['action']['type'] === 'upcoming' ? 'text-success' : 'text-danger' }}">{{ $card['action']['reason'] }}</p>
                     @endif
                 @elseif ($card['action']['type'] === 'contact')
                     <a href="{{ route('manage.support.index') }}" class="block text-center w-full text-xs font-semibold text-white bg-navy rounded-md py-2 hover:bg-navy-dark">Contact Us</a>
@@ -128,7 +134,7 @@
                         <tr>
                             <td class="px-4 py-2 text-brand-slate">{{ $limitLabel }}</td>
                             @foreach ($tierCards as $card)
-                                <td class="text-center px-4 py-2 text-charcoal">{{ $card['limits'][$limitKey] === null ? 'Unlimited' : $card['limits'][$limitKey] }}</td>
+                                <td class="text-center px-4 py-2 text-charcoal">{{ $card['limits'][$limitKey] === null ? ($card['capacity_note'] ? 'Custom' : 'Unlimited') : $card['limits'][$limitKey] }}</td>
                             @endforeach
                         </tr>
                     @endforeach

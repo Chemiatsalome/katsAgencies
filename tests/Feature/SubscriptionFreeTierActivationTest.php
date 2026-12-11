@@ -4,8 +4,10 @@ namespace Tests\Feature;
 
 use App\Models\PlanTier;
 use App\Models\Property;
+use App\Models\Setting;
 use App\Models\SubscriptionPlan;
 use App\Models\User;
+use App\Services\FeatureEntitlementService;
 use App\Services\SubscriptionPaymentService;
 use App\Services\SubscriptionService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -111,5 +113,34 @@ class SubscriptionFreeTierActivationTest extends TestCase
 
         $status = app(SubscriptionService::class)->effectiveStatusFor($landlord->id);
         $this->assertEquals('expired_over_free_capacity', $status['entitlement_reason']);
+    }
+
+    /**
+     * Regression: activateFreeTier() deliberately leaves current_period_end
+     * null (Free never lapses by time). hasCurrentEntitlement() used to
+     * treat a null end as "nothing to check" rather than "indefinite," so
+     * once the platform moved into ENFORCED mode a Free-tier landlord was
+     * incorrectly reported as unrestricted everywhere EXCEPT by the one
+     * check that actually gates write actions — isRestricted() calls
+     * hasCurrentEntitlement() directly, so Free landlords were silently
+     * blocked from the very essential functionality Free is supposed to
+     * preserve. Found via the controlled lifecycle simulation
+     * (SubscriptionControlledLifecycleSimulationTest), fixed in
+     * LandlordSubscription::hasCurrentEntitlement().
+     */
+    public function test_free_tier_landlord_is_never_restricted_once_the_platform_moves_into_enforced_mode(): void
+    {
+        $this->seed();
+        $landlord = $this->freshLandlord('free-enforced@test.test');
+        $admin = $this->admin();
+
+        app(SubscriptionService::class)->activateFreeTier($landlord, $admin);
+        $subscription = \App\Models\LandlordSubscription::where('user_id', $landlord->id)->firstOrFail();
+
+        app(FeatureEntitlementService::class)->setActiveRestrictions(['properties.add']);
+        Setting::set('subscription_mode', SubscriptionService::MODE_ENFORCED);
+
+        $this->assertTrue($subscription->hasCurrentEntitlement());
+        $this->assertFalse(app(FeatureEntitlementService::class)->isRestricted('properties.add', $landlord->id));
     }
 }

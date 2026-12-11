@@ -4,8 +4,14 @@ namespace Tests\Feature;
 
 use App\Livewire\ManagerInvitations\Accept;
 use App\Livewire\Managers\Form;
+use App\Livewire\Managers\Index as ManagersIndex;
+use App\Models\LandlordSubscription;
 use App\Models\Manager;
+use App\Models\PlanTier;
+use App\Models\Setting;
+use App\Models\SubscriptionPlan;
 use App\Models\User;
+use App\Services\SubscriptionService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Livewire\Livewire;
 use Tests\TestCase;
@@ -127,5 +133,61 @@ class ManagerInvitationLifecycleTest extends TestCase
             ->call('save');
 
         $this->assertTrue($managerUser->fresh()->can('tenants.create'));
+    }
+
+    /**
+     * Final subscription lifecycle verification, Section 3: a pending
+     * invitation reserves a team seat (invited+active share one counting
+     * bucket in LandlordCapacityService::usage()) — cancelling it must
+     * genuinely release that seat, not leave the landlord permanently
+     * stuck at capacity because of an invitation nobody ever accepted.
+     */
+    public function test_cancelling_a_pending_invitation_releases_its_reserved_seat(): void
+    {
+        $this->seed();
+
+        $landlord = User::factory()->create();
+        $landlord->assignRole('landlord');
+
+        $tier = PlanTier::where('key', 'starter')->firstOrFail(); // 1 team seat.
+        $plan = SubscriptionPlan::where('plan_tier_id', $tier->id)->where('billing_period', 'monthly')->firstOrFail();
+        LandlordSubscription::create([
+            'user_id' => $landlord->id, 'status' => 'active', 'subscription_plan_id' => $plan->id,
+            'current_period_start' => now()->subDays(5), 'current_period_end' => now()->addDays(25),
+        ]);
+        Setting::set('subscription_mode', SubscriptionService::MODE_ENFORCED);
+
+        Livewire::actingAs($landlord)
+            ->test(Form::class)
+            ->set('name', 'First Manager')->set('phone', '0700000010')->set('email', 'first-manager@test.test')
+            ->call('goToStep2')->set('all_properties', true)->call('save')
+            ->assertSet('step', 3);
+
+        $firstInvite = Manager::where('email', 'first-manager@test.test')->firstOrFail();
+        $this->assertSame('invited', $firstInvite->status);
+
+        // At the 1-seat limit: a second invitation is correctly rejected.
+        Livewire::actingAs($landlord)
+            ->test(Form::class)
+            ->set('name', 'Second Manager')->set('phone', '0700000011')->set('email', 'second-manager@test.test')
+            ->call('goToStep2')->set('all_properties', true)->call('save')
+            ->assertHasErrors('property_ids');
+        $this->assertDatabaseMissing('managers', ['email' => 'second-manager@test.test']);
+
+        // Cancelling the first, never-accepted invitation releases its seat.
+        Livewire::actingAs($landlord)
+            ->test(ManagersIndex::class)
+            ->call('cancelInvitation', $firstInvite);
+
+        $this->assertDatabaseMissing('managers', ['id' => $firstInvite->id]);
+
+        // The freed seat is now usable by a genuinely new invitation.
+        Livewire::actingAs($landlord)
+            ->test(Form::class)
+            ->set('name', 'Third Manager')->set('phone', '0700000012')->set('email', 'third-manager@test.test')
+            ->call('goToStep2')->set('all_properties', true)->call('save')
+            ->assertSet('step', 3);
+
+        $this->assertDatabaseHas('managers', ['email' => 'third-manager@test.test', 'status' => 'invited']);
     }
 }

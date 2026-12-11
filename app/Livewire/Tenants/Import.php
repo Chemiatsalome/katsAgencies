@@ -202,7 +202,7 @@ class Import extends Component
         $provisioning = app(TenancyProvisioningService::class);
         $created = [];
 
-        foreach ($this->rows as $row) {
+        foreach ($this->rows as $index => $row) {
             if ($row['bucket'] !== 'valid') {
                 continue;
             }
@@ -236,11 +236,16 @@ class Import extends Component
                         'phone' => $row['phone'],
                         'payment_due_day' => $tenancyData['rent_due_day'],
                     ], $tenancyData);
-            } catch (CapacityExceededException|PropertyDeactivatedException) {
-                // Same silent-skip convention as the "unit no longer
-                // vacant" check above — an over-capacity or deactivated-
-                // property row is skipped, not allowed to abort every other
-                // valid row already imported in this same batch.
+            } catch (CapacityExceededException|PropertyDeactivatedException $e) {
+                // Skipped, not allowed to abort every other valid row
+                // already imported in this same batch — but, unlike the
+                // "unit no longer vacant" skip above, this reclassifies
+                // the row (rather than discarding it silently) so render()
+                // can report exactly which rows were skipped and why,
+                // instead of just quietly shrinking the "valid" count.
+                $this->rows[$index]['bucket'] = 'subscription_restricted';
+                $this->rows[$index]['reason'] = $e->getMessage();
+
                 continue;
             }
 
@@ -288,6 +293,7 @@ class Import extends Component
             'duplicate' => 0,
             'missing_unit' => 0,
             'unknown_property' => 0,
+            'subscription_restricted' => 0,
         ];
 
         foreach ($this->rows as $row) {
@@ -297,6 +303,7 @@ class Import extends Component
         return view('livewire.tenants.import', [
             'summary' => $summary,
             'createdTenants' => Tenant::whereIn('id', $this->createdTenantIds)->get(),
+            'skippedRows' => array_filter($this->rows, fn ($row) => $row['bucket'] === 'subscription_restricted'),
         ]);
     }
 }

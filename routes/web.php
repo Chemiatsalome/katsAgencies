@@ -160,8 +160,12 @@ Route::middleware(['auth', 'role:landlord|manager'])->prefix('manage')->name('ma
 
     // Utilities (Phase 2) — not gated by collection.confirmed: electricity/
     // water tracking never depends on how rent itself gets collected (see
-    // that middleware's own docblock).
-    Route::get('utilities', \App\Livewire\Utilities\Index::class)->name('utilities.index')->middleware('feature.allowed:utilities.manage');
+    // that middleware's own docblock). Also not gated by feature.allowed:
+    // viewing existing accounts/history must stay available to every tier
+    // (historical utility records are essential, not premium).
+    // utilities.manage (Starter+) is enforced inline, only on the actual
+    // management actions — see Utilities\Index::assertUtilitiesManagementAllowed().
+    Route::get('utilities', \App\Livewire\Utilities\Index::class)->name('utilities.index');
 
     // Tenancy
     Route::get('tenants', \App\Livewire\Tenants\Index::class)->name('tenants.index');
@@ -223,7 +227,12 @@ Route::middleware(['auth', 'role:landlord|manager'])->prefix('manage')->name('ma
     Route::get('income/{income}/edit', \App\Livewire\Income\Form::class)->name('income.edit');
 
     // Maintenance
-    Route::get('maintenance', \App\Livewire\Maintenance\Index::class)->name('maintenance.index')->middleware('feature.allowed:maintenance.work_orders');
+    // Not gated by feature.allowed: this page's default Requests tab is
+    // essential (tenant-submitted maintenance complaints), never a
+    // premium capability. maintenance.work_orders (Starter+) is enforced
+    // inline, only on the actual work-order-creating actions — see
+    // Maintenance\Index::createTask()/convertToTask().
+    Route::get('maintenance', \App\Livewire\Maintenance\Index::class)->name('maintenance.index');
     Route::get('maintenance/schedules', \App\Livewire\Maintenance\Schedules\Index::class)->name('maintenance.schedules.index')->middleware('feature.allowed:maintenance.preventive_schedules');
     Route::get('maintenance/schedules/create', \App\Livewire\Maintenance\Schedules\Form::class)->name('maintenance.schedules.create')->middleware('feature.allowed:maintenance.preventive_schedules');
     Route::get('maintenance/schedules/{schedule}/edit', \App\Livewire\Maintenance\Schedules\Form::class)->name('maintenance.schedules.edit')->middleware('feature.allowed:maintenance.preventive_schedules');

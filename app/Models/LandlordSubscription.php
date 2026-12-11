@@ -91,6 +91,14 @@ class LandlordSubscription extends Model
             return true;
         }
 
+        // Free tier is indefinite by design (SubscriptionService::activateFreeTier()
+        // deliberately leaves current_period_end null since Free never lapses by
+        // time) — a null end on an active record means "never expires," not
+        // "nothing to check here."
+        if ($this->status === 'active' && $this->current_period_end === null) {
+            return true;
+        }
+
         $today = Carbon::today()->toDateString();
 
         if ($this->current_period_end && $this->current_period_end->toDateString() >= $today) {

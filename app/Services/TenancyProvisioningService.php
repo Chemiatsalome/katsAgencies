@@ -30,13 +30,20 @@ class TenancyProvisioningService
     }
 
     /**
-     * Create a brand-new Tenant profile plus its first Tenancy in one step.
+     * Create a brand-new Tenant profile plus its first Tenancy in one step
+     * — one transaction, so a PropertyDeactivatedException/
+     * CapacityExceededException thrown by createTenancy() rolls the Tenant
+     * row back too, rather than leaving an orphan Tenant with no Tenancy at
+     * all (the bug this used to have: the Tenant was created unconditionally
+     * before the capacity/deactivation check ever ran).
      */
     public function createTenantAndTenancy(array $tenantData, array $tenancyData): Tenancy
     {
-        $tenant = Tenant::create($tenantData);
+        return DB::transaction(function () use ($tenantData, $tenancyData) {
+            $tenant = Tenant::create($tenantData);
 
-        return $this->createTenancy($tenant, $tenancyData);
+            return $this->createTenancy($tenant, $tenancyData);
+        });
     }
 
     /**

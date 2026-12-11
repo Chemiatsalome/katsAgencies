@@ -267,6 +267,10 @@ class Index extends Component
     {
         $this->authorize('create', MaintenanceTask::class);
 
+        if (! $this->assertWorkOrdersAllowed()) {
+            return;
+        }
+
         $data = $this->validate([
             'task_property_id' => ['required', 'exists:properties,id'],
             'task_house_id' => ['nullable', 'exists:houses,id'],
@@ -323,6 +327,10 @@ class Index extends Component
         // the landlord specifically withheld. Both authorizations must pass
         // before anything is read or written below.
         $this->authorize('create', MaintenanceTask::class);
+
+        if (! $this->assertWorkOrdersAllowed()) {
+            return;
+        }
 
         // Without this, a double-click (or any repeated request before the
         // button's disabled state takes effect) created two identical
@@ -988,11 +996,26 @@ class Index extends Component
     }
 
     /**
-     * vendor_management is Basic+ — a stricter requirement than the
-     * maintenance.work_orders gate (Starter+) already protecting this
-     * entire page's route, so it needs its own check here rather than
-     * relying on that one.
+     * maintenance.work_orders (Starter+) gates creating a work order, not
+     * viewing this page — the Requests tab (tenant-submitted complaints)
+     * must stay reachable at every tier, so this is checked inline on the
+     * actual work-order-creating actions (createTask(), convertToTask())
+     * rather than at the route level.
      */
+    private function assertWorkOrdersAllowed(): bool
+    {
+        $landlordId = Auth::user()->landlordId();
+
+        if ($landlordId && app(FeatureEntitlementService::class)->isRestricted('maintenance.work_orders', $landlordId)) {
+            session()->flash('status', 'Maintenance work orders require a Starter plan or higher. Upgrade your plan to continue.');
+
+            return false;
+        }
+
+        return true;
+    }
+
+    /** vendor_management is Basic+ — a stricter requirement than maintenance.work_orders, so it needs its own check here rather than relying on that one. */
     public function saveVendor(): void
     {
         $this->authorize('create', Vendor::class);

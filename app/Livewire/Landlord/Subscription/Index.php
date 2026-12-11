@@ -297,7 +297,29 @@ class Index extends Component
         $tiers = PlanTier::active()->visibleTo($landlordId)->orderBy('sort_order')->get();
         $labels = FeatureEntitlementService::tierGateableLabels();
         $subscription = $status['subscription'];
-        $currentTierId = $subscription?->plan?->plan_tier_id;
+
+        // "Current" means genuinely entitled right now — a subscription
+        // row with a future current_period_start (an advance purchase) is
+        // never the landlord's current tier, only their upcoming one.
+        $currentTierId = $status['is_entitled'] ? $subscription?->plan?->plan_tier_id : null;
+
+        // One pending-change concept, two sources: an advance purchase
+        // (the subscription row itself is the future plan, not yet
+        // started) or a scheduled downgrade/period change on an otherwise
+        // active subscription (pending_plan_id). Both are mutually
+        // exclusive with each other and with $currentTierId pointing to
+        // the SAME tier, by construction.
+        $upcomingTierId = null;
+        $upcomingReason = null;
+
+        if ($status['is_advance_scheduled']) {
+            $upcomingTierId = $subscription?->plan?->plan_tier_id;
+            $upcomingReason = 'Scheduled to begin '.$subscription->current_period_start->format('d M Y').'.';
+        } elseif ($subscription?->hasPendingPlanChange()) {
+            $upcomingTierId = $subscription->pendingPlan?->plan_tier_id;
+            $upcomingReason = ($subscription->pending_change_type === 'downgrade' ? 'Scheduled downgrade effective ' : 'Scheduled billing change effective ').$subscription->pending_change_effective_at->format('d M Y').'.';
+        }
+
         $previousFeatures = [];
         $previousTierName = null;
         $cards = [];
@@ -346,13 +368,28 @@ class Index extends Component
                 'is_custom' => $tier->is_custom,
                 'is_enterprise_no_sku' => $plansByPeriod->isEmpty() && ! $isFree,
                 'limits' => $limits,
+                // The generic 'enterprise' placeholder ships with null
+                // (undetermined) limits by design, since its real capacity
+                // is negotiated per landlord — never show that as a literal
+                // "Unlimited" promise. A genuine custom tier with explicit
+                // numeric limits (createCustomTierFor()) still shows real
+                // numbers via $limits above, untouched by this.
+                'capacity_note' => ($tier->key === 'enterprise' && $limits['properties_limit'] === null && $limits['units_limit'] === null && $limits['team_seats_limit'] === null)
+                    ? 'Custom capacity — contact us for details.'
+                    : null,
+                'properties_phrase' => $this->countPhrase($limits['properties_limit'], 'property', 'properties'),
+                'units_phrase' => $this->countPhrase($limits['units_limit'], 'unit', 'units'),
+                'team_seats_phrase' => $limits['team_seats_limit'] === null
+                    ? 'Unlimited team seats'
+                    : $limits['team_seats_limit'].' additional team seat'.($limits['team_seats_limit'] === 1 ? '' : 's'),
                 'inherits_from' => $inheritsFrom,
                 'benefits' => $benefitLabels,
                 'effective_monthly' => $effectiveMonthly,
                 'savings' => $savings,
                 'fits_usage' => $this->tierFitsUsage($limits, $usage),
                 'is_current' => $currentTierId === $tier->id,
-                'action' => $this->actionFor($tier, $plan, $status, $usage, $limits, $currentTierId, $advancePaymentsEnabled),
+                'is_upcoming' => $upcomingTierId === $tier->id,
+                'action' => $this->actionFor($tier, $plan, $status, $usage, $limits, $currentTierId, $advancePaymentsEnabled, $upcomingTierId, $upcomingReason),
             ];
 
             $previousFeatures = $features;
@@ -363,7 +400,7 @@ class Index extends Component
     }
 
     /** @return array{type: string, label: string, disabled: bool, reason: ?string} */
-    private function actionFor(PlanTier $tier, ?SubscriptionPlan $plan, array $status, array $usage, array $limits, ?int $currentTierId, bool $advancePaymentsEnabled): array
+    private function actionFor(PlanTier $tier, ?SubscriptionPlan $plan, array $status, array $usage, array $limits, ?int $currentTierId, bool $advancePaymentsEnabled, ?int $upcomingTierId, ?string $upcomingReason): array
     {
         $fits = $this->tierFitsUsage($limits, $usage);
         $subscription = $status['subscription'];
@@ -372,9 +409,33 @@ class Index extends Component
             return ['type' => 'contact', 'label' => 'Contact Us', 'disabled' => false, 'reason' => null];
         }
 
+        // An advance purchase or a scheduled downgrade/period change
+        // already exists — surface it as a distinct "Upcoming Plan"
+        // rather than conflating it with "Current Plan", and block any
+        // further change until it's cancelled (the backend itself
+        // refuses a second one — see hasPendingPlanChange() and the
+        // is_advance_scheduled guard in SubscriptionPaymentService).
+        if ($upcomingTierId === $tier->id) {
+            return ['type' => 'upcoming', 'label' => 'Upcoming Plan', 'disabled' => true, 'reason' => $upcomingReason];
+        }
+
+        $blockedByOtherPendingChange = $upcomingTierId !== null && ! ($currentTierId === $tier->id && $status['is_entitled']);
+
         if ($tier->key === 'free') {
             if ($status['is_entitled'] && $currentTierId === $tier->id) {
                 return ['type' => 'current', 'label' => 'Current Plan', 'disabled' => true, 'reason' => null];
+            }
+
+            if ($blockedByOtherPendingChange) {
+                return ['type' => 'locked', 'label' => 'Choose Free', 'disabled' => true, 'reason' => 'Cancel your scheduled plan change on the Overview tab first.'];
+            }
+
+            // Switching an already-paid, still-covered landlord straight
+            // to Free has no scheduling/credit mechanism behind it (Free
+            // never enters the payment/credit pipeline at all) — offering
+            // it here would silently discard their remaining paid value.
+            if ($status['is_entitled'] && $currentTierId !== null) {
+                return ['type' => 'locked', 'label' => 'Choose Free', 'disabled' => true, 'reason' => 'You have an active paid plan with remaining coverage. Contact support if you need to switch to Free early.'];
             }
 
             return $fits
@@ -384,6 +445,10 @@ class Index extends Component
 
         if (! $plan) {
             return ['type' => 'unavailable', 'label' => 'Not Available', 'disabled' => true, 'reason' => 'Not available for this billing frequency.'];
+        }
+
+        if ($blockedByOtherPendingChange) {
+            return ['type' => 'locked', 'label' => 'Not Available', 'disabled' => true, 'reason' => 'Cancel your scheduled plan change on the Overview tab first.'];
         }
 
         if (! $fits) {
@@ -416,15 +481,20 @@ class Index extends Component
             return ['type' => 'advance', 'label' => 'Subscribe in Advance', 'disabled' => false, 'reason' => null];
         }
 
-        if ($status['is_advance_scheduled']) {
-            return ['type' => 'advance_scheduled', 'label' => 'Advance Payment Received', 'disabled' => true, 'reason' => null];
-        }
-
         $isRenewal = $subscription?->plan?->plan_tier_id === $tier->id;
 
         return $isRenewal
             ? ['type' => 'renew', 'label' => 'Renew Plan', 'disabled' => false, 'reason' => null]
             : ['type' => 'subscribe', 'label' => 'Choose Plan', 'disabled' => false, 'reason' => null];
+    }
+
+    private function countPhrase(?int $limit, string $singular, string $plural): string
+    {
+        if ($limit === null) {
+            return 'Unlimited '.$plural;
+        }
+
+        return 'Up to '.$limit.' '.($limit === 1 ? $singular : $plural);
     }
 
     /** @param array{properties_limit: ?int, units_limit: ?int, team_seats_limit: ?int, tenancies_limit: ?int} $limits */

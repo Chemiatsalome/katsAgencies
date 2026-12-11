@@ -13,6 +13,7 @@ use App\Models\UtilityMasterBill;
 use App\Models\UtilityMeterReading;
 use App\Models\UtilityTenantAllocation;
 use App\Models\UtilityWaterPaymentReport;
+use App\Services\FeatureEntitlementService;
 use App\Services\UtilityAccountSubmissionService;
 use App\Services\UtilityBalanceReportingService;
 use App\Services\UtilityWaterService;
@@ -209,9 +210,32 @@ class Index extends Component
         $this->showCreateForm = false;
     }
 
+    /**
+     * utilities.manage (Starter+) gates the management actions below, not
+     * viewing this page — existing accounts and historical bills/readings
+     * must stay visible at every tier, so this is checked inline on each
+     * actual write action rather than at the route level.
+     */
+    private function assertUtilitiesManagementAllowed(): bool
+    {
+        $landlordId = Auth::user()->landlordId();
+
+        if ($landlordId && app(FeatureEntitlementService::class)->isRestricted('utilities.manage', $landlordId)) {
+            session()->flash('status', 'Utility management requires a Starter plan or higher. Upgrade your plan to continue.');
+
+            return false;
+        }
+
+        return true;
+    }
+
     public function createAccount(): void
     {
         $this->authorize('create', UtilityAccount::class);
+
+        if (! $this->assertUtilitiesManagementAllowed()) {
+            return;
+        }
 
         $data = $this->validate([
             'new_property_id' => ['required', Rule::exists('properties', 'id')],
@@ -304,6 +328,10 @@ class Index extends Component
         $account = UtilityAccount::accessibleBy(Auth::user())->findOrFail($this->editingAccountId);
         $this->authorize('update', $account);
 
+        if (! $this->assertUtilitiesManagementAllowed()) {
+            return;
+        }
+
         $data = $this->validate([
             'edit_account_or_meter_number' => $this->accountNumberRules($account),
             'edit_provider' => ['nullable', 'string', 'max:255'],
@@ -371,6 +399,10 @@ class Index extends Component
     {
         $account = UtilityAccount::accessibleBy(Auth::user())->findOrFail($this->managingSpacesAccountId);
         $this->authorize('manageSpaces', $account);
+
+        if (! $this->assertUtilitiesManagementAllowed()) {
+            return;
+        }
 
         $currentIds = $account->activeSpaces()->pluck('houses.id');
         $selectedIds = collect($this->spaces_selected_house_ids)->map(fn ($id) => (int) $id);
@@ -688,6 +720,10 @@ class Index extends Component
         $account = UtilityAccount::accessibleBy(Auth::user())->findOrFail($this->reading_account_id);
         $this->authorize('record', UtilityMeterReading::class);
 
+        if (! $this->assertUtilitiesManagementAllowed()) {
+            return;
+        }
+
         $data = $this->validate([
             'reading_value_input' => ['required', 'numeric', 'min:0', 'max:999999'],
             'reading_date_input' => ['required', 'date', 'before_or_equal:today'],
@@ -790,6 +826,10 @@ class Index extends Component
         $this->authorize('record', UtilityMasterBill::class);
         $this->authorize('manageAllocations', UtilityMasterBill::class);
 
+        if (! $this->assertUtilitiesManagementAllowed()) {
+            return;
+        }
+
         $data = $this->validate([
             'bill_period_start' => ['required', 'date'],
             'bill_period_end' => ['required', 'date', 'after_or_equal:bill_period_start'],
@@ -845,6 +885,10 @@ class Index extends Component
     {
         $allocation = UtilityTenantAllocation::whereHas('masterBill.utilityAccount', fn ($q) => $q->accessibleBy(Auth::user()))->findOrFail($this->settlingAllocationId);
         $this->authorize('record', UtilityAllocationSettlement::class);
+
+        if (! $this->assertUtilitiesManagementAllowed()) {
+            return;
+        }
 
         $data = $this->validate([
             'settlement_amount' => ['required', 'numeric', 'min:0.01'],
